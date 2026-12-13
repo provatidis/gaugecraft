@@ -262,6 +262,15 @@ test("hosted API remains read-only, distinguishes liveness from stale data, and 
   try {
     assert.equal((await fetch(`${root}/health/live`)).status, 200);
     assert.equal((await fetch(`${root}/health/data`)).status, 503);
+    const robots = await fetch(`${root}/robots.txt`);
+    assert.equal(
+      robots.headers.get("content-type"),
+      "text/plain; charset=utf-8",
+    );
+    assert.equal(
+      await robots.text(),
+      "User-agent: *\nDisallow: /api/export.csv\n",
+    );
     assert.equal(
       (await fetch(`${root}/api/state`, { method: "POST" })).status,
       405,
