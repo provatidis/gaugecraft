@@ -128,6 +128,20 @@ Assume uniform fee timing, difference cumulative scheduled token awards at each 
 
 Absolute error is `abs(prediction − observed proxy)`; percentage error divides that by the absolute observed value and is unavailable when that value is zero. Allocation, revenue and return errors are separate. Token fee accumulator deltas are also saved/evaluated where supported: `1,000 × 1e18 / 1e24 × Σ(deltaAccumulatorToken / 10^tokenDecimals × originPriceToken)`. This supplementary non-diluted per-power check can include checkpoint buffering and endpoint timing error; it is not used to claim exact personal realization.
 
+### Offline measurement audit
+
+The published outcome multiplies 48 hours of gross fees by the staked-liquidity share at one closing observation. That share can move sharply between readings, so the same hold can score very differently depending on the moment it closes. `pnpm audit:outcomes --db RESTORED_COPY --out report.json --csv picks.csv` rescores every matured trial pick and rolling benchmark decision under three fee measures and leaves the published ledger untouched:
+
+| Measure   | Fee part                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `closing` | The published one. It must rebuild the saved outcome exactly; the report counts any hold where it does not.                        |
+| `sampled` | Gross fees times the staked share interpolated through each sampled interval of the hold.                                          |
+| `counter` | Fees the protocol credited per unit of voting power in each interval, times sampled competing power, diluted by 1,000 added power. |
+
+Incentives, competing power, prices and uniform fee timing are held as published, so only the fee measure differs. The counter is valued at closing prices like the published fee total. It reflects checkpoint timing, and it cannot speak for a pool whose competing power is far below 1,000: almost nothing is credited there until someone votes. The report therefore repeats each mean for holds whose average competing power is at least `--min-power` (default 10,000) and records how many intervals moved the counter. Paired comparisons give wins, losses and the mean difference with the largest gain and the largest loss removed in turn.
+
+Run it on a restored backup, never on the volume the collector writes to. The command opens the database read-only and treats the copy’s newest live observation as the present, so repeating it on the same copy gives the same report. None of the three measures is a realized wallet claim.
+
 Benchmark selections are frozen after each successful collection cohort: persistence stress ranking, highest current Stake APR, highest estimated pool rewards, and highest eligible fee estimate. For new decisions, the persistence choice uses the same standard-stress ranking as Opportunities at 1,000 additional power, including its positive, priced, active and freshness requirements. Earlier frozen picks retain their original selection rules. Performance also compares mean forecast and observed earnings for the same top picks. Performance pairs the shortlist with each benchmark at the same saved decision time. Each pool’s 48-hour forecast starts at its own observation, so the two start times can differ. Each side must have a selected forecast and a complete, finite observed return proxy. The displayed means and their difference use only those matched windows and the original 1,000 additional reference power. Selecting the same pool is a valid match. Each benchmark can have a different sample. The expandable four-way comparison requires all four selections to have complete proxies in the same window. The 48-hour windows overlap, so they cannot be compounded or counted as independent trades.
 
 ## Freshness, reliability and remaining work
