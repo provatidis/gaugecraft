@@ -8,6 +8,7 @@ import { schedulePilot } from "./lp-pilot.js";
 import { handler } from "./http.js";
 import { scheduleFeeTape } from "./fee-tape-evidence.js";
 import { readFeeTape, supportedFeeTape } from "./sources/fee-tape.js";
+import { volumeInventory } from "./volume-inventory.js";
 const path = databasePath();
 try {
   await access(path);
@@ -22,6 +23,15 @@ try {
 }
 const store = new Store(path);
 const production = process.argv.includes("--production");
+if (production && process.env.RAILWAY_ENVIRONMENT_ID) {
+  void volumeInventory(path)
+    .then(({ entries, ...disk }) => {
+      console.log("Volume inventory", JSON.stringify(disk));
+      for (const entry of entries)
+        console.log("Volume entry", JSON.stringify(entry));
+    })
+    .catch(() => console.warn("Volume inventory unavailable"));
+}
 const vite = production
   ? null
   : await (
