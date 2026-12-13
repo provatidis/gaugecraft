@@ -478,6 +478,7 @@ export default function App() {
               className="mobile-export text-link"
               href={exportUrl(mode)}
               download={`gaugecraft-${mode}.csv`}
+              rel="nofollow"
             >
               Export observations ↓
             </a>
@@ -592,6 +593,7 @@ export default function App() {
                 className="button secondary"
                 href={exportUrl(mode)}
                 download={`gaugecraft-${mode}.csv`}
+                rel="nofollow"
                 title={
                   hosted
                     ? "Published observations from the last 30 days"

@@ -245,6 +245,18 @@ export function handler(
       const url = new URL(req.url || "/", "http://localhost");
       const mode: Mode =
         url.searchParams.get("mode") === "demo" ? "demo" : "live";
+      if (url.pathname === "/robots.txt") {
+        // Crawlers follow the dashboard's download link. Each export request
+        // decodes thirty days of history, so keep them away from that one path.
+        const body = "User-agent: *\nDisallow: /api/export.csv\n";
+        res.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body),
+          "Cache-Control": "public, max-age=86400",
+        });
+        res.end(req.method === "HEAD" ? undefined : body);
+        return;
+      }
       if (url.pathname === "/health/live") {
         send(200, { status: "up" });
         return;
