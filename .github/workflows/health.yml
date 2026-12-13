@@ -1,0 +1,26 @@
+name: Gaugecraft production health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "3-58/5 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    if: github.ref == 'refs/heads/main' && vars.COLLECTOR_HOSTING == 'railway'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Check liveness, collection and storage independently
+        run: node scripts/check-health.ts
+        env:
+          VITE_API_ORIGIN: ${{ vars.VITE_API_ORIGIN }}
