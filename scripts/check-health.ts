@@ -13,7 +13,18 @@ async function probe(url: URL, check: Check, request: typeof fetch) {
       redirect: "manual",
       cache: "no-store",
     });
-    if (response.status !== 200) return `HTTP ${response.status}`;
+    if (response.status !== 200) {
+      if (response.status === 503 && check === "storage") {
+        const report = await response.json().catch(() => null);
+        const details = [];
+        if (Number.isSafeInteger(report?.freeBytes) && report.freeBytes >= 0)
+          details.push(`${Math.floor(report.freeBytes / 1024 ** 2)} MiB free`);
+        if (report?.backup && (!report.backup.current || report.backup.error))
+          details.push("check the external backup");
+        if (details.length) return `HTTP 503 (${details.join(", ")})`;
+      }
+      return `HTTP ${response.status}`;
+    }
     if (
       response.headers.get("content-type")?.split(";")[0] !== "application/json"
     )
@@ -84,7 +95,9 @@ if (import.meta.main) {
     process.env.VITE_API_ORIGIN ?? "",
   )) {
     if (error) {
-      console.error(`::error title=${path}::${error} after retry`);
+      console.error(
+        `::error title=Gaugecraft health::${path} ${error} after retry`,
+      );
       process.exitCode = 1;
     } else console.log(`${path} healthy`);
   }

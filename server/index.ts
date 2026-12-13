@@ -9,7 +9,6 @@ import { handler } from "./http.js";
 import { scheduleFeeTape } from "./fee-tape-evidence.js";
 import { readFeeTape, supportedFeeTape } from "./sources/fee-tape.js";
 import { volumeInventory } from "./volume-inventory.js";
-import { spawn } from "node:child_process";
 const path = databasePath();
 try {
   await access(path);
@@ -25,20 +24,6 @@ try {
 const store = new Store(path);
 const production = process.argv.includes("--production");
 if (production && process.env.RAILWAY_ENVIRONMENT_ID) {
-  if (
-    path === "/data/gaugecraft-cutover.sqlite" &&
-    Date.now() < Date.parse("2026-12-13T16:55:00Z")
-  ) {
-    const check = spawn(
-      process.execPath,
-      ["--import", "tsx", "server/cutover-check.ts"],
-      {
-        stdio: ["ignore", "inherit", "inherit"],
-        timeout: 420000,
-      },
-    );
-    check.on("error", () => console.warn("Cutover check unavailable"));
-  }
   void volumeInventory(path)
     .then(({ entries, ...disk }) => {
       console.log("Volume inventory", JSON.stringify(disk));

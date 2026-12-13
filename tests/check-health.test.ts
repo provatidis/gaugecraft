@@ -56,7 +56,31 @@ test("all failures are reported even when one endpoint is unreachable", async ()
   );
   assert.deepEqual(
     result.map(({ error }) => error),
-    ["Request failed or invalid JSON", "Expected a JSON response", "HTTP 503"],
+    [
+      "Request failed or invalid JSON",
+      "Expected a JSON response",
+      "HTTP 503 (2048 MiB free)",
+    ],
+  );
+});
+
+test("the storage alert identifies low space and overdue backups without disclosing raw errors", async () => {
+  const result = await checkHealth(
+    origin,
+    async () =>
+      Response.json(
+        {
+          status: "attention",
+          freeBytes: 422 * 1024 ** 2,
+          backup: { current: false, error: "private details" },
+        },
+        { status: 503 },
+      ),
+    0,
+  );
+  assert.equal(
+    result.find(({ path }) => path === "/health/storage")?.error,
+    "HTTP 503 (422 MiB free, check the external backup)",
   );
 });
 
