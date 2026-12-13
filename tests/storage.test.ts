@@ -482,7 +482,7 @@ test("v3 upgrade, interrupted repack, mixed-format backups and rollback preserve
     assert.equal(reader.forecasts("demo").length, 9);
     reader.close();
     store = new Store(path);
-    assert.equal(version(store.db), 4);
+    assert.equal(version(store.db), 5);
     assert.equal(
       store.db.prepare("SELECT count(*) n FROM storage_dictionaries").get()!.n,
       0,

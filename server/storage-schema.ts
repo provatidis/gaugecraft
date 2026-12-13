@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Forecast, Snapshot } from "../src/shared/types.js";
 import { digest, RecordCodec, recordTables } from "./storage-codec.js";
 
-export const STORAGE_VERSION = 4;
+export const STORAGE_VERSION = 5;
+export const readableVersions = [3, 4, STORAGE_VERSION];
 export function version(db: DatabaseSync) {
   return Number(db.prepare("PRAGMA user_version").get()!.user_version);
 }
@@ -26,20 +27,26 @@ CREATE TABLE IF NOT EXISTS leases(name TEXT PRIMARY KEY,until INTEGER NOT NULL,o
 CREATE TABLE IF NOT EXISTS decisions(mode TEXT NOT NULL,bucket INTEGER NOT NULL,at INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(mode,bucket));
 `;
 
+// A switch of compression format must include every existing row, even those
+// already passed by a previous version's partially completed repack.
+export function restartRepack(db: DatabaseSync) {
+  for (const table of recordTables) {
+    db.prepare(
+      `INSERT OR REPLACE INTO storage_repack(kind,last_rowid,through_rowid)
+      SELECT ?,0,coalesce(max(rowid),0) FROM ${table}`,
+    ).run(table);
+  }
+}
+
 export function initialize(db: DatabaseSync) {
   const v = version(db);
   if (v === STORAGE_VERSION) return;
-  if (v === 3) {
-    // Metadata only. Existing rows keep their original gzip encoding until repacked.
+  if (v === 3 || v === 4) {
+    // Metadata only. Retain all original gzip and table-wide zlib dictionaries.
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec(packing);
-      for (const table of recordTables) {
-        db.prepare(
-          `INSERT OR IGNORE INTO storage_repack(kind,last_rowid,through_rowid)
-          SELECT ?,0,coalesce(max(rowid),0) FROM ${table}`,
-        ).run(table);
-      }
+      restartRepack(db);
       db.exec(`PRAGMA user_version=${STORAGE_VERSION}; COMMIT`);
     } catch (error) {
       db.exec("ROLLBACK");
@@ -55,7 +62,7 @@ export function initialize(db: DatabaseSync) {
       `Storage version ${v} needs an offline migration. Run pnpm storage:migrate SOURCE DESTINATION; keep the source as a rollback copy.`,
     );
   db.exec(
-    `BEGIN IMMEDIATE; ${schema} ${operational} ${packing} PRAGMA user_version=4; COMMIT;`,
+    `BEGIN IMMEDIATE; ${schema} ${operational} ${packing} PRAGMA user_version=${STORAGE_VERSION}; COMMIT;`,
   );
 }
 
@@ -64,7 +71,7 @@ export function initialize(db: DatabaseSync) {
 export function migrateSchema(db: DatabaseSync) {
   const v = version(db);
   if (v === STORAGE_VERSION) return false;
-  if (v === 3) {
+  if (v === 3 || v === 4) {
     initialize(db);
     return true;
   }
@@ -126,7 +133,7 @@ export function migrateSchema(db: DatabaseSync) {
     if (db.prepare("PRAGMA foreign_key_check").get())
       throw new Error("Migration reference check failed");
     db.exec(
-      "DROP TABLE old_forecasts; DROP TABLE old_snapshots; PRAGMA user_version=4; COMMIT;",
+      `DROP TABLE old_forecasts; DROP TABLE old_snapshots; PRAGMA user_version=${STORAGE_VERSION}; COMMIT;`,
     );
     return true;
   } catch (error) {

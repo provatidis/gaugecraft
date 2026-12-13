@@ -7,7 +7,7 @@ import { forecast } from "../src/analysis/forecast.js";
 import { allocationEarnings } from "../src/analysis/earnings.js";
 import { shortlist } from "../src/analysis/shortlist.js";
 import { isFresh } from "../src/analysis/freshness.js";
-import { initialize, STORAGE_VERSION, version } from "./storage-schema.js";
+import { initialize, readableVersions, version } from "./storage-schema.js";
 import {
   initializeProspective,
   openProspectiveSlot,
@@ -28,7 +28,7 @@ export class Store {
     this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
     try {
       if (readOnly) {
-        if (![3, STORAGE_VERSION].includes(version(this.db)))
+        if (!readableVersions.includes(version(this.db)))
           throw new Error("Unsupported read-only storage version");
       } else {
         initialize(this.db);

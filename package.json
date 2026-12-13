@@ -23,6 +23,7 @@
     "export:pages": "node --env-file-if-exists=.env --import tsx server/pages-export.ts",
     "storage:report": "node --import tsx server/storage-cli.ts report",
     "storage:repack": "node --import tsx server/storage-cli.ts repack",
+    "storage:v4-copy": "node --import tsx server/storage-cli.ts v4-copy",
     "storage:v3-copy": "node --import tsx server/storage-cli.ts v3-copy",
     "storage:migrate": "node --import tsx server/storage-cli.ts migrate",
     "storage:backup": "node --import tsx server/storage-cli.ts backup",

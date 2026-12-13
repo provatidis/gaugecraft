@@ -14,9 +14,21 @@ import { dirname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip, createGunzip, gzipSync } from "node:zlib";
 import { Store } from "./store.js";
-import { digest, isGzip, RecordCodec, recordTables } from "./storage-codec.js";
+import {
+  digest,
+  isGzip,
+  isPoolRecord,
+  RecordCodec,
+  recordTables,
+} from "./storage-codec.js";
 import { repackRecords } from "./storage-repack.js";
-import { migrateSchema, version, STORAGE_VERSION } from "./storage-schema.js";
+import {
+  migrateSchema,
+  readableVersions,
+  restartRepack,
+  version,
+  STORAGE_VERSION,
+} from "./storage-schema.js";
 
 export function verifyDatabase(path: string) {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -71,7 +83,7 @@ export async function consistentCopy(source: string, destination: string) {
 export function fingerprint(path: string) {
   const db = new DatabaseSync(path, { readOnly: true });
   const v = version(db);
-  const store = [3, STORAGE_VERSION].includes(v)
+  const store = readableVersions.includes(v)
     ? new Store(path, { readOnly: true })
     : null;
   try {
@@ -120,11 +132,12 @@ export function fingerprint(path: string) {
 }
 
 // Convert only the private destination copy. A rollback can include observations
-// and forecasts written since deployment, even if the previous build only reads v3.
-function restoreV3Format(db: DatabaseSync) {
-  if (version(db) === 3) return;
-  if (version(db) !== STORAGE_VERSION)
-    throw new Error("Expected a v3 or v4 source");
+// and forecasts written since deployment. Both older versions can read gzip.
+function restoreLegacyFormat(db: DatabaseSync, target: 3 | 4) {
+  if (version(db) === target) return;
+  if (!readableVersions.includes(version(db)))
+    throw new Error("Expected a v3, v4 or v5 source");
+  if (version(db) === 3) migrateSchema(db);
   const codec = new RecordCodec(db);
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -139,15 +152,19 @@ function restoreV3Format(db: DatabaseSync) {
         if (!rows.length) break;
         for (const row of rows) {
           const packed = row.body as Uint8Array;
-          if (!isGzip(packed))
+          if (target === 3 ? !isGzip(packed) : isPoolRecord(packed))
             write.run(gzipSync(codec.expand(table, packed)), row.rowid);
         }
         last = Number(rows.at(-1)!.rowid);
       }
     }
-    db.exec(
-      "DROP TABLE storage_repack; DROP TABLE storage_dictionaries; PRAGMA user_version=3; COMMIT;",
-    );
+    if (target === 3) {
+      db.exec("DROP TABLE storage_repack; DROP TABLE storage_dictionaries;");
+    } else {
+      db.exec("DELETE FROM storage_dictionaries WHERE kind LIKE '%:%'");
+      restartRepack(db);
+    }
+    db.exec(`PRAGMA user_version=${target}; COMMIT;`);
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
@@ -156,7 +173,7 @@ function restoreV3Format(db: DatabaseSync) {
 export async function migrateDatabase(
   source: string,
   destination: string,
-  targetVersion: 3 | 4 = STORAGE_VERSION,
+  targetVersion: 3 | 4 | typeof STORAGE_VERSION = STORAGE_VERSION,
 ) {
   await requireNew(destination);
   const temp = `${destination}.${randomUUID()}.migrating`;
@@ -167,7 +184,8 @@ export async function migrateDatabase(
     const db = new DatabaseSync(temp);
     try {
       db.exec("PRAGMA foreign_keys=ON");
-      if (targetVersion === 3) restoreV3Format(db);
+      if (targetVersion !== STORAGE_VERSION)
+        restoreLegacyFormat(db, targetVersion);
       else {
         migrateSchema(db);
         await repackRecords(db, Number.MAX_SAFE_INTEGER, false);

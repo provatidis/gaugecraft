@@ -76,7 +76,7 @@ export async function collect(
   }
 }
 export function scheduleCollector(store: Store, allowRepack?: () => boolean) {
-  const limit = Number(process.env.REPACK_ROWS_PER_COLLECTION ?? 1024);
+  const limit = Number(process.env.REPACK_ROWS_PER_COLLECTION ?? 12288);
   const repack = Number.isSafeInteger(limit) && limit > 0 && allowRepack;
   let repackComplete = false;
   let stopped = false;
@@ -94,7 +94,11 @@ export function scheduleCollector(store: Store, allowRepack?: () => boolean) {
           !stopped &&
           repack()
         ) {
-          const deadline = Date.now() + 1800000 - (Date.now() % 1800000) - 1500;
+          const started = Date.now();
+          const deadline = Math.min(
+            started + 60000,
+            started + 1800000 - (started % 1800000) - 1500,
+          );
           try {
             const result = await repackRecords(
               store.db,
@@ -104,7 +108,13 @@ export function scheduleCollector(store: Store, allowRepack?: () => boolean) {
             );
             repackComplete = result.complete;
             if (result.scanned)
-              console.log("Historical storage repack", result);
+              console.log(
+                "Historical storage repack",
+                JSON.stringify({
+                  ...result,
+                  elapsedMs: Date.now() - started,
+                }),
+              );
           } catch {
             console.error(
               "Historical storage repack deferred; collection succeeded",

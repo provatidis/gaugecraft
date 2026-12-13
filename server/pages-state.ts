@@ -10,7 +10,11 @@ import {
   migrateDatabase,
   verifyDatabase,
 } from "./storage-maintenance.js";
-import { STORAGE_VERSION, version } from "./storage-schema.js";
+import {
+  readableVersions,
+  STORAGE_VERSION,
+  version,
+} from "./storage-schema.js";
 
 import { databasePath } from "./store.js";
 import { dirname } from "node:path";
@@ -163,7 +167,7 @@ if (process.argv.includes("restore")) {
       download,
     );
   }
-  if (oldVersion !== STORAGE_VERSION && oldVersion !== 3) {
+  if (!readableVersions.includes(oldVersion)) {
     const report = await migrateDatabase(restored, `${path}.migrated`);
     console.log(
       `Verified storage migration: ${report.beforeBytes} → ${report.afterBytes} bytes; all record fingerprints unchanged.`,

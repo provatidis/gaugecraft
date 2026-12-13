@@ -11,7 +11,7 @@ import {
   fileDigest,
   verifyDatabase,
 } from "./storage-maintenance.js";
-import { STORAGE_VERSION, version } from "./storage-schema.js";
+import { readableVersions, version } from "./storage-schema.js";
 import {
   backupToObjects,
   restoreFromObjects,
@@ -101,7 +101,7 @@ export async function downloadReleaseDatabase(
   verifyDatabase(destination);
   const db = new DatabaseSync(destination, { readOnly: true });
   try {
-    if (![3, STORAGE_VERSION].includes(version(db)))
+    if (!readableVersions.includes(version(db)))
       throw new Error(
         "Collector storage must be migrated before enabling R2 backups",
       );

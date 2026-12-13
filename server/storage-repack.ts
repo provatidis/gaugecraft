@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { isGzip, RecordCodec, recordTables } from "./storage-codec.js";
+import { isPoolRecord, RecordCodec, recordTables } from "./storage-codec.js";
+import { STORAGE_VERSION, version } from "./storage-schema.js";
 
 const batchSize = 128;
 
@@ -14,6 +15,8 @@ export async function repackRecords(
 ) {
   if (!Number.isSafeInteger(maxRows) || maxRows < 1)
     throw new Error("The repack row limit must be a positive integer");
+  if (version(db) !== STORAGE_VERSION)
+    throw new Error("Upgrade the database before repacking");
   const codec = new RecordCodec(db);
   const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
   const report = {
@@ -64,7 +67,7 @@ export async function repackRecords(
         for (const row of rows) {
           if (!(row.body instanceof Uint8Array))
             throw new Error("Invalid stored record");
-          if (!isGzip(row.body)) continue;
+          if (isPoolRecord(row.body)) continue;
           const original = codec.expand(table, row.body);
           if (original.length < 128) continue;
           const packed = codec.compress(table, original);
