@@ -4,6 +4,7 @@ import {
   PROSPECTIVE_HOLD,
   PROSPECTIVE_GRACE,
   PROSPECTIVE_SLOTS,
+  PROSPECTIVE_STAGGER,
   type ProspectiveChoices,
 } from "../src/shared/prospective.js";
 import type { Forecast } from "../src/shared/types.js";
@@ -75,7 +76,11 @@ export function freezeProspectiveSlot(
   const dueAt = picks.length
     ? Math.max(...picks.map((f) => f.dueAt))
     : at + PROSPECTIVE_HOLD;
-  if (candidate.previousEnd !== null && startAt < candidate.previousEnd) return;
+  if (
+    candidate.previousEnd !== null &&
+    startAt < candidate.previousEnd - PROSPECTIVE_STAGGER
+  )
+    return;
   // Only an original decision with already available inputs can enroll.
   if (
     picks.some(

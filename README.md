@@ -44,6 +44,8 @@ The live Performance page tracks whether choosing a pool under **Returning compe
 
 The first entry window opens November 17, 2026 at 22:00 UTC. Subsequent windows open every 48 hours, for 30 scheduled slots in total. Within each two-hour window the collector saves the first eligible decision whose frozen forecast periods clear the previous enrolled hold. Each pool’s 48 hours begin at its own frozen forecast time. A missing choice stays empty. A missed window counts toward the 30 and cannot be filled later.
 
+**Amendment, December 13, 2026.** A decision now clears the previous hold when its earliest forecast starts no more than 15 minutes before that hold’s latest forecast is due. One collection stamps its networks seconds apart. Under the original strict comparison that stagger moved each entry one collection later, to 1, 31, 61 and 91 minutes after the window opened, and the fifth window in each cycle was missed. The windows of November 25 and December 7 were lost this way and stay empty. The change applies to entries made after it is deployed. It alters no selection rule, saved pick or outcome. A decision that would begin a whole collection early is still refused.
+
 Allow 45 minutes after the latest selected forecast matures for its closing observation. Performance reports matched outcomes and missing evidence for each pair. Wins, median differences and worst differences use holds where the two rules picked different pools. Same-pool selections appear separately. All earnings use Gaugecraft’s observed-data proxy, including its assumptions about fee timing and sampled competing power. The trial uses the existing collector, SQLite backup and historical fee-read budget.
 
 ### Read the estimates in context

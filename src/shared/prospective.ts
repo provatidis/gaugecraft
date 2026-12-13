@@ -3,6 +3,12 @@ import { HORIZON } from "../analysis/math.js";
 export const PROSPECTIVE_START = Date.UTC(2026, 10, 17, 22) / 1000;
 export const PROSPECTIVE_HOLD = HORIZON;
 export const PROSPECTIVE_GRACE = 2 * 3600;
+// Amended 13 December 2026. One collection stamps its networks seconds apart, so
+// a hold's earliest forecast can begin before the previous hold's latest one is
+// due. Refusing that pushed each entry one collection later until a window was
+// missed. Half a collection interval admits the stagger and still refuses a
+// hold that begins a whole collection early.
+export const PROSPECTIVE_STAGGER = 15 * 60;
 export const PROSPECTIVE_SLOTS = 30;
 export const PROSPECTIVE_CLOSE = 45 * 60;
 export const prospectiveRules = [
