@@ -9,10 +9,16 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { databasePath, Store } from "./store.js";
 import {
+  consistentCopy,
   createBackup,
   fileDigest,
   restoreBackup,
 } from "./storage-maintenance.js";
+import {
+  type ObjectManifest,
+  restoreGeneration,
+  uploadSnapshot,
+} from "./differential-backup.js";
 import { digest } from "./storage-codec.js";
 import { tmpdir } from "node:os";
 
@@ -140,6 +146,44 @@ export async function archiveEvidence(
   return count;
 }
 
+async function publish<M extends ObjectManifest>(
+  storage: ObjectStorage,
+  key: string,
+  manifest: M,
+  archivedCopy: string,
+  dir: string,
+) {
+  const until = Math.floor(new Date(manifest.createdAt).getTime() / 1000);
+  const evidence = join(dir, "evidence.ndjson.gz");
+  const records = await archiveEvidence(
+    archivedCopy,
+    evidence,
+    until - 86400,
+    until,
+  );
+  await uploadVerified(storage, `${key}/evidence.ndjson.gz`, evidence);
+  const complete = {
+    ...manifest,
+    evidence: {
+      records,
+      from: until - 86400,
+      to: until,
+      sha256: await fileDigest(evidence),
+      compressedBytes: (await stat(evidence)).size,
+    },
+  };
+  await writeFile(
+    join(dir, "manifest.json"),
+    JSON.stringify(complete, null, 2) + "\n",
+  );
+  await uploadVerified(
+    storage,
+    `${key}/manifest.json`,
+    join(dir, "manifest.json"),
+  );
+  return { key, ...complete };
+}
+
 // A complete manifest is uploaded last, after a streamed read-back of every object.
 // Backups never overwrite a previous generation and never delete observations.
 export async function backupToObjects(
@@ -154,56 +198,46 @@ export async function backupToObjects(
   try {
     const manifest = await createBackup(source, file);
     await uploadVerified(storage, `${key}/database.sqlite.gz`, file);
-    const until = Math.floor(new Date(manifest.createdAt).getTime() / 1000);
-    const evidence = join(dir, "evidence.ndjson.gz");
     const archivedCopy = join(dir, "evidence-source.sqlite");
     await restoreBackup(file, archivedCopy);
-    const records = await archiveEvidence(
-      archivedCopy,
-      evidence,
-      until - 86400,
-      until,
-    );
-    await uploadVerified(storage, `${key}/evidence.ndjson.gz`, evidence);
-    const complete = {
-      ...manifest,
-      evidence: {
-        records,
-        from: until - 86400,
-        to: until,
-        sha256: await fileDigest(evidence),
-        compressedBytes: (await stat(evidence)).size,
-      },
-    };
-    await writeFile(`${file}.json`, JSON.stringify(complete, null, 2) + "\n");
-    await uploadVerified(storage, `${key}/manifest.json`, `${file}.json`);
-    return { key, ...complete };
+    return await publish(storage, key, manifest, archivedCopy, dir);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+export async function scheduledBackup(
+  source: string,
+  previousSuccessfulKey: string | null,
+  storage = r2Storage(),
+) {
+  const dir = await mkdtemp(
+    join(process.env.BACKUP_TEMP_DIR || tmpdir(), "gaugecraft-backup-"),
+  );
+  try {
+    const snapshot = join(dir, "snapshot.sqlite");
+    await consistentCopy(source, snapshot);
+    const createdAt = new Date().toISOString();
+    const generation =
+      createdAt.replaceAll(":", "-") + "-" + dir.split("-").at(-1);
+    const { key, manifest } = await uploadSnapshot(
+      storage,
+      process.env.BACKUP_FULL_ONLY === "1" ? null : previousSuccessfulKey,
+      snapshot,
+      dir,
+      generation,
+      createdAt,
+    );
+    return await publish(storage, key, manifest, snapshot, dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function restoreFromObjects(
   key: string,
   destination: string,
   storage = r2Storage(),
 ) {
-  if (!/^backups\/[a-zA-Z0-9T.-]+$/.test(key))
-    throw new Error("Use an exact backup generation key");
-  const dir = await mkdtemp(
-    join(process.env.BACKUP_TEMP_DIR || tmpdir(), "gaugecraft-restore-"),
-  );
-  const file = join(dir, "database.sqlite.gz");
-  try {
-    await pipeline(
-      Readable.from(await storage.read(`${key}/manifest.json`)),
-      createWriteStream(`${file}.json`, { flags: "wx", mode: 0o600 }),
-    );
-    await pipeline(
-      Readable.from(await storage.read(`${key}/database.sqlite.gz`)),
-      createWriteStream(file, { flags: "wx", mode: 0o600 }),
-    );
-    await restoreBackup(file, destination);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await restoreGeneration(key, destination, storage);
 }

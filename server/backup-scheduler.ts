@@ -1,5 +1,5 @@
 import { readFile, writeFile, rename } from "node:fs/promises";
-import { backupToObjects, r2Storage } from "./object-backup.js";
+import { Worker } from "node:worker_threads";
 import { databasePath } from "./store.js";
 
 export interface BackupStatus {
@@ -10,7 +10,43 @@ export interface BackupStatus {
   error: string | null;
   running: boolean;
 }
-export async function scheduleBackups(path = databasePath()) {
+interface VerifiedBackup {
+  key: string;
+  version: 1 | 2;
+  databaseBytes: number;
+  compressedBytes: number;
+  evidenceBytes: number;
+}
+
+function runWorker(path: string, previousKey: string | null) {
+  return new Promise<VerifiedBackup>((resolve, reject) => {
+    const worker = new Worker(new URL("./backup-worker.mjs", import.meta.url), {
+      execArgv: [],
+      workerData: { path, previousKey },
+    });
+    let result: VerifiedBackup | undefined;
+    worker.once("message", (value: VerifiedBackup) => {
+      result = value;
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code === 0 && result?.key) resolve(result);
+      else reject(new Error("Backup worker did not finish"));
+    });
+  });
+}
+
+const failed =
+  "External backup failed; previous verified backups remain available";
+const persistFailed = "Could not persist backup status";
+
+function timestamp(input: unknown) {
+  if (typeof input !== "string") return null;
+  const time = Date.parse(input);
+  return time <= Date.now() ? new Date(time).toISOString() : null;
+}
+
+export async function scheduleBackups(path = databasePath(), run = runWorker) {
   const enabled = process.env.BACKUP_ENABLED === "1";
   const status: BackupStatus = {
     enabled,
@@ -23,21 +59,24 @@ export async function scheduleBackups(path = databasePath()) {
   const file = `${path}.backup-status.json`;
   try {
     const prior = JSON.parse(await readFile(file, "utf8"));
-    Object.assign(status, {
-      lastSuccess: prior.lastSuccess,
-      lastAttempt: prior.lastAttempt,
-      key: prior.key,
-      error: prior.error,
-    });
+    status.lastSuccess = timestamp(prior.lastSuccess);
+    status.lastAttempt = timestamp(prior.lastAttempt);
+    if (status.lastSuccess && typeof prior.key === "string")
+      status.key = prior.key;
+    if (prior.running) status.error = "Previous backup interrupted";
+    else if (prior.error) status.error = failed;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT")
       status.error = "Backup status unreadable";
   }
-  const storage = enabled ? r2Storage() : null;
+  async function persist(value: BackupStatus) {
+    await writeFile(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+  }
   let stopped = false,
     active: Promise<void> = Promise.resolve();
   const tick = () => {
-    if (!storage || stopped || status.running) return;
+    if (!enabled || stopped || status.running) return;
     // One verified backup per day; failures are retried after an hour.
     if (
       status.lastSuccess &&
@@ -49,30 +88,53 @@ export async function scheduleBackups(path = databasePath()) {
       Date.now() - Date.parse(status.lastAttempt) < 3600000
     )
       return;
+    const started = Date.now();
     status.running = true;
-    status.lastAttempt = new Date().toISOString();
+    status.lastAttempt = new Date(started).toISOString();
     active = (async () => {
+      let peakProcessRssBytes = process.memoryUsage.rss();
+      const sample = setInterval(() => {
+        peakProcessRssBytes = Math.max(
+          peakProcessRssBytes,
+          process.memoryUsage.rss(),
+        );
+      }, 2000);
       try {
-        const result = await backupToObjects(path, storage);
-        status.lastSuccess = new Date().toISOString();
-        status.key = result.key;
-        status.error = null;
-        console.log("External backup verified", result.key);
+        // A forced shutdown leaves the previous verified key and retry time.
+        // Still try to back up if a full volume prevents writing this marker.
+        await persist(status).catch(() => {
+          status.error = persistFailed;
+        });
+        const result = await run(path, status.key);
+        const next = {
+          ...status,
+          lastSuccess: new Date().toISOString(),
+          running: false,
+          key: result.key,
+          error: null,
+        };
+        await persist(next);
+        Object.assign(status, next);
+        console.log(
+          "External backup verified",
+          JSON.stringify({
+            version: result.version,
+            elapsedMs: Date.now() - started,
+            databaseBytes: result.databaseBytes,
+            compressedBytes: result.compressedBytes,
+            evidenceBytes: result.evidenceBytes,
+            peakProcessRssBytes,
+          }),
+        );
       } catch {
-        status.error =
-          "External backup failed; previous verified backups remain available";
+        status.error = failed;
+        await persist({ ...status, running: false }).catch(() => {
+          status.error = persistFailed;
+        });
         console.error(status.error);
       } finally {
+        clearInterval(sample);
         status.running = false;
-        try {
-          await writeFile(`${file}.tmp`, JSON.stringify(status), {
-            mode: 0o600,
-          });
-          await rename(`${file}.tmp`, file);
-        } catch {
-          status.error = "Could not persist backup status";
-          console.error(status.error);
-        }
       }
     })();
   };

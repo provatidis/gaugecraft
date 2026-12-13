@@ -112,7 +112,7 @@ pnpm start
 
 ## Persistent hosting and storage migration
 
-The public frontend runs on GitHub Pages and reads observations from the Railway collector. The collector stores SQLite on a persistent volume and backs it up to private R2 object storage. Storage v4 uses lossless per-record dictionaries and preserves frozen forecast inputs, raw observations and historical timestamps. Existing v3 databases can open directly. For v2, migrate into a separate file before starting a writer. Operational commands, recovery and storage measurements are in the [deployment guide](DEPLOYMENT.md).
+The public frontend runs on GitHub Pages and reads observations from the Railway collector. The collector stores SQLite on a persistent volume and backs it up to private R2 object storage. Scheduled backups use a weekly full and daily changes relative to that full. Storage v5 uses lossless per-pool dictionaries and preserves frozen forecast inputs, raw observations and historical timestamps. Existing v3 and v4 databases upgrade on first write. Older binaries require a converted copy. For v2, migrate into a separate file before starting a writer. Operational commands, recovery and storage measurements are in the [deployment guide](DEPLOYMENT.md).
 
 ## GitHub Pages
 

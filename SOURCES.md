@@ -169,7 +169,7 @@ The two-pool comparison evaluates each single-pool alternative at the full inten
 
 ## Storage and hosting transition
 
-Storage v3 losslessly compresses records, deduplicates raw evidence by SHA-256 and references each frozen forecast's exact original snapshot. It does not change formulas, timestamps, prices, outputs or evaluation gates. Migration is performed on a SQLite backup and compares every logical record before installing a new file. Old input mismatches abort migration. Streaming backups avoid database-sized memory buffers.
+Storage v5 losslessly compresses records against per-pool dictionaries, deduplicates raw evidence by SHA-256 and references each frozen forecast's exact original snapshot. It does not change formulas, timestamps, prices, outputs or evaluation gates. Online repacking checks each rewritten record byte for byte and resumes from committed batches. Offline migration compares logical fingerprints on a separate SQLite copy. Old input mismatches abort migration. Streaming backups avoid database-sized memory buffers.
 
 [DEPLOYMENT.md](DEPLOYMENT.md) documents measured storage savings, growth estimates, remaining raw-history retention, separate R2 backups, provider limits, health checks and the controlled handover. Configuration is not evidence that deployment, alert delivery or a 48-hour observation period has succeeded. The GitHub collector stays active until its hosting variable is explicitly changed.
 

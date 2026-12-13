@@ -4,9 +4,9 @@ On November 15, 2026 the public Pages frontend was using the Railway API, which 
 
 ## Storage contract
 
-Storage v4 keeps the complete observation and forecast ledgers. Each database contains its own compression dictionaries for snapshot metrics, raw evidence and forecast outputs. Each record can be decoded individually. Forecasts continue to reference the exact immutable observation by content hash. New records use the compact encoding, and existing gzip records remain readable.
+Storage v5 keeps the complete observation and forecast ledgers. Repeated fields are compressed against a small immutable example for each pool and record type in the same database. Snapshot metrics, raw evidence and forecast outputs stay individually readable, even when adjacent rows use different encodings. Each forecast still references its exact original observation by content hash. Readers also accept v3 gzip and v4 table-wide dictionaries.
 
-Opening a v3 database for writing upgrades its metadata in a transaction and records the upper row ID of each historical table. In the persistent service, after a successful collection, up to 1,024 historical rows are scanned in batches of 128. Before replacing a body, the service decodes the new representation and checks exact byte equality. Batches restore the original row IDs before committing and save their progress in SQLite. Work yields between batches and pauses for a backup, shutdown, an approaching collection boundary or an accumulating WAL. `REPACK_ROWS_PER_COLLECTION=0` disables automatic historical repacking. New writes still use the compact encoding.
+The first v5 writer on v3 or v4 records the historical upper row IDs and upgrades the metadata in a transaction. Use one writer and stop older versions first. After successful collection, the service scans up to 12,288 historical rows in batches of 128, stopping between batches after one minute at most or before the next half hour. It replaces a body only when smaller and byte-identical after decoding. Batches restore original row IDs and save progress in the same transaction. Work yields between batches and pauses for backups, shutdown or an accumulating WAL. `REPACK_ROWS_PER_COLLECTION=0` disables the historical pass. New writes still use v5.
 
 Repacking makes SQLite pages reusable for subsequent writes. The on-disk file can stay the same size. Read `reusablePageBytes` and `databaseBytes` together in [storage health](https://gaugecraft-production.up.railway.app/health/storage). The explicit migration command below creates a physically smaller, verified copy on storage with space for a second database and SQLite’s temporary vacuum files.
 
@@ -18,19 +18,23 @@ Run commands with Node 24 and the locked dependencies. Stop every process using 
 
 ```sh
 pnpm storage:report data/gaugecraft.sqlite
-pnpm storage:migrate data/gaugecraft.sqlite data/gaugecraft-v4.sqlite
-pnpm storage:backup data/gaugecraft-v4.sqlite data/gaugecraft-v4.sqlite.gz
-pnpm storage:restore data/gaugecraft-v4.sqlite.gz data/restore-test.sqlite
+pnpm storage:migrate data/gaugecraft.sqlite data/gaugecraft-v5.sqlite
+pnpm storage:backup data/gaugecraft-v5.sqlite data/gaugecraft-v5.sqlite.gz
+pnpm storage:restore data/gaugecraft-v5.sqlite.gz data/restore-test.sqlite
 node --import tsx server/storage-cli.ts verify data/restore-test.sqlite
 ```
 
 Keep the `.gz.json` checksum manifest with its `.gz`. Backups use the SQLite online backup API followed by streamed gzip; restoration streams into a new file and checks checksum, compressed and expanded sizes, SQLite integrity and references. No database-sized Buffer is used. Migration needs temporary disk headroom for the old and compacted copies and SQLite's VACUUM work.
 
-To switch to a physically compacted copy, stop the writer before taking the final copy, verify its report, then set `GAUGECRAFT_DB` to the verified destination. Keep the original for recovery. To roll back the application after new v4 observations have arrived, run `pnpm storage:v3-copy SOURCE NEW_DESTINATION` with the v4 code on a volume with room for the expanded v3 database and vacuum work. The command preserves the newer observations, compares all canonical fingerprints and produces a v3 copy for the previous app. A verified restore to separate scratch storage also supports a recovery drill while collection continues.
+To switch to a physically compacted copy, stop the writer before the final copy, verify its report, then set `GAUGECRAFT_DB` to the verified destination. Keep the original for recovery.
 
-For an explicit bounded pass on v3 history, `pnpm storage:repack SOURCE 1024` uses the same saved progress as the service. The GitHub static-mode migration path preserves a pre-upgrade release asset outside rolling retention.
+**Rollback after upgrade** — An older binary cannot open v5. Keep the current tools, stop the writer and run `pnpm storage:v4-copy SOURCE NEW_DESTINATION` on separate storage with room for an expanded copy and vacuum work. Use `storage:v3-copy` for a v3 reader. These commands preserve observations written since the upgrade and compare logical fingerprints before installation. Only point an older application at the converted copy. Recover a differential backup with the v5 restore tool before converting it.
+
+For an explicit bounded pass on older history, `pnpm storage:repack SOURCE 1024` uses the same saved progress as the service. The GitHub static-mode migration path preserves a pre-upgrade release asset outside rolling retention.
 
 ## Capacity evidence
+
+In a December 13 offline replay of 46 October half-hours (474 live pools each), all six groups of logical fingerprints matched between v4 and v5. The first six slots included initial dictionary costs. Across the next 40, additional storage fell from 44,072,960 to 32,620,544 bytes (26%). Across all 46 the reduction was 19%. A separate online pass on 32,832 historical rows made 6,451,200 bytes reusable without vacuuming. These results depend on the data mix. Measure actual daily growth as the change in `databaseBytes - reusablePageBytes`, and check filesystem free space separately. Growth continues as history accumulates.
 
 On November 15 the production volume reported a 2.36 GB database and 1.41 GB of filesystem space free before v4. The online upgrade fits this layout without a second full database. Use separate scratch storage for an offline migration, compact copy or v3 rollback.
 
@@ -38,11 +42,11 @@ On the 53,030,912-byte historical v3 sample described below, a full online pass 
 
 A consistent local copy measured on October 22, 2026 contained 10,070 live observations and forecasts, 1,685 fixture observations and forecasts, 164 collection runs and 359 decisions. Migration reduced its physical database from **118,562,816 to 53,030,912 bytes (55.27%)**. All logical record fingerprints were identical before migration, after migration and after backup restoration. The compressed backup was 27,212,287 bytes. This copy is a measurement sample, not the authoritative public history for cutover.
 
-At 474 pools and 48 observations per pool per day, the measured blended physical size implies approximately **103 MB/day, 3.1 GB/30 days, 9.2 GB/90 days and 37.5 GB/year**. These are linear planning estimates using the current live/fixture mix, including forecasts and indexes. They exclude WAL, temporary files, backups, additional pools and future schema changes. Compression is lossless and does not make growth stop. Run `storage:report` again after a week and before resizing.
+For that October v3 sample at 474 pools and 48 observations per pool per day, the measured blended physical size implies approximately **103 MB/day, 3.1 GB/30 days, 9.2 GB/90 days and 37.5 GB/year**. These are linear planning estimates using that sample’s live/fixture mix, including forecasts and indexes. They exclude WAL, temporary files, backups, additional pools and future schema changes. Compression is lossless and does not make growth stop. Run `storage:report` again after a week and before resizing.
 
 A separate synthetic stress test backed up and restored a **2,216,857,600-byte database**, crossing the previous 2 GiB whole-buffer boundary. It completed with a 128 MiB Node heap limit and approximately **139 MiB peak process memory**, and verified restored row counts, payload sizes and SQLite integrity. Its zero-filled payload is deliberately highly compressible; this tests memory behavior and recovery, not realistic backup sizes. Synthetic records were never added to research history. Automated object-storage tests use an in-memory test double. A real R2 recovery was subsequently verified on October 24; see the verified recovery record below. Repeat the drill against the selected handover generation before migration.
 
-Size the persistent volume using recent observed growth and reusable pages, with headroom for WAL and bursts in pool discovery. Backup temporary storage must have at least twice the active database size free. Enable disk alerts before reaching 80% use. Reassess retention and archival retrieval well before a year. [Railway volume limits](https://docs.railway.com/volumes/reference).
+Size the persistent volume using recent observed growth and reusable pages, with headroom for WAL and bursts in pool discovery. Keep backup scratch space off the persistent database volume. Budget two database sizes plus headroom for scheduled full copies and three plus headroom for differentials (snapshot, expanded base and compressed changes). When scratch is tight, the scheduler falls back to a full copy. Enable disk alerts before reaching 80% use. Reassess retention and archival retrieval well before a year. [Railway volume limits](https://docs.railway.com/volumes/reference).
 
 ## Railway service
 
@@ -58,8 +62,9 @@ Use this repository's Dockerfile and railway.json, one replica, one persistent v
 | `ALLOWED_HOSTS`       | Comma-separated custom hostnames, without scheme or port; Railway's generated public domain is allowed automatically |
 | `CORS_ORIGINS`        | `https://gaugecraft.sh` for the Pages frontend; explicit origins only                                                |
 | `BACKUP_ENABLED`      | `1` after R2 configuration; default disabled                                                                         |
+| `BACKUP_FULL_ONLY`    | `1` forces every scheduled backup to be standalone                                                                   |
 | `BACKUP_TEMP_DIR`     | Optional directory with sufficient temporary capacity; defaults to OS temp                                           |
-| `BOOTSTRAP_R2_BACKUP` | Exact verified `backups/<generation>` key for first import only; remove after success                                |
+| `BOOTSTRAP_R2_BACKUP` | Exact verified `backups/<generation>` or `backup-bases/<generation>` key for first import only; remove after success |
 
 Bootstrap only runs if the configured database is missing. It verifies the backup before creating the file. Without a database or explicit bootstrap generation the hosted container refuses to start. Never leave an old bootstrap key configured as an automatic disaster-recovery policy.
 
@@ -120,14 +125,19 @@ R2_SECRET_ACCESS_KEY=<secret>
 The official S3 SDK uploads streams in bounded 8 MiB multipart chunks with concurrency two and retries. Each uploaded database and evidence archive is streamed back and checked against its local checksum before the complete manifest is published. The backup manifest contains no personal positions or credentials. [Cloudflare's S3 SDK configuration](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/).
 
 ```sh
-GAUGECRAFT_DB=data/gaugecraft-v4.sqlite pnpm backup:r2 save
+GAUGECRAFT_DB=data/gaugecraft-v5.sqlite pnpm backup:r2 save
 pnpm backup:r2 restore backups/<verified-generation> data/r2-restore-test.sqlite
 node --import tsx server/storage-cli.ts verify data/r2-restore-test.sqlite
 ```
 
-With `BACKUP_ENABLED=1`, the service attempts one verified full backup per day, retries failures after an hour and persists status alongside SQLite. Health reports a backup overdue after 36 hours. This initial cadence can lose up to roughly a day of collection after total volume loss, and longer if backup failures are ignored. It is not continuous replication or point-in-time recovery. Railway's own volume backups can complement it; they do not replace the independent copy and restore drill.
+With `BACKUP_ENABLED=1`, a worker runs 24 hours after the last verified completion, retrying failures after an hour. It saves the verified generation key beside SQLite and logs byte counts, duration and sampled process memory. Health reports failures and backups overdue after 36 hours. A total volume loss can cost a day of collection or more during an outage.
 
-There is no automatic remote deletion in the application. After successful recovery testing, configure a **30-day lifecycle** for `backups/` generations and retain the final pre-migration copy separately. This lifecycle expires old full backup copies and their convenience evidence extracts, not observations in the live database. Any future permanent evidence archive needs a separate prefix without that lifecycle. Monitor incomplete multipart uploads and add an abort rule. At the measured growth rate, retaining daily full copies becomes a material storage cost; revisit incremental backup tooling once full-copy time or cost justifies it. [R2 lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+- The first scheduled run and at least one per seven days publish an independent full under `backup-bases/` (manifest version 1). Manual saves, GitHub backups and older full copies under `backups/` remain supported.
+- Other runs publish a differential under `backups/` (manifest version 2). Its manifest identifies exactly one weekly full and the checksums needed to restore with that day's `database.delta.gz`. No intervening day is required. Each compressed record contains a zero-based little-endian 32-bit index and 4,096 bytes. Missing, invalid or expired bases, unsuitable files and patches at least 80% of the compressed base size trigger a fresh full.
+- Every run uses a consistent SQLite copy checked for integrity and foreign keys. Remote read-back verifies compressed sizes and SHA-256, then checks the exact expanded or reconstructed database against the snapshot before publishing the evidence and manifest. Recovery streams to a private file, checks SQLite again and refuses to replace an existing destination or its sidecars. Use the same restore command above with the exact generation key, including its prefix.
+- In two small seven-day simulations using October records, one full plus six independent differentials reduced compressed database uploads by 68–69% compared with daily full copies. All 12 reconstructions matched. The comparison excludes evidence, transport, ongoing historical repacking and downloads of the full base. Check production byte counts and Railway usage over a complete week before estimating savings.
+
+**Keep each weekly base longer than every dependent backup.** For example, pair a 30-day lifecycle on `backups/` with at least 40 days on `backup-bases/`, or leave bases unexpired. Check for shorter bucket-wide rules before relying on 30-day recovery. Losing a weekly base also loses recovery for its dependent days. Test restores of a full and a later differential on separate storage before applying any expiry. Keep the pre-migration copy separately. The application never deletes remote backups. Review incomplete multipart uploads, retained storage and lifecycle settings in Cloudflare. [R2 lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
 ## Health and acceptance
 
