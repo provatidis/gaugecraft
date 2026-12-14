@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Store } from "../server/store.js";
 import { demoSnapshot } from "../server/demo.js";
 import { collect } from "../server/collector.js";
-import { poolId } from "../server/sources/aero.js";
+import { poolId, voteStatus } from "../server/sources/aero.js";
 import { toCsv } from "../server/csv.js";
 import { derivePrices } from "../server/sources/prices.js";
 import { markets } from "../server/markets.js";
@@ -268,5 +268,17 @@ test("a saved decision cannot use an older forecast when a newer observation is 
     assert.equal(choices.highestFees, null);
   } finally {
     db.close();
+  }
+});
+test("a live gauge with a zero emission cap is not a candidate, and says why", () => {
+  assert.deepEqual(voteStatus(true, 1n), { active: true, warning: null });
+  const capped = voteStatus(true, 0n);
+  assert.equal(capped.active, false);
+  assert.match(capped.warning ?? "", /Emission cap is zero/);
+  // A dead gauge keeps its own explanation whatever the cap reads.
+  for (const cap of [0n, 389900000000000000n]) {
+    const dead = voteStatus(false, cap);
+    assert.equal(dead.active, false);
+    assert.match(dead.warning ?? "", /Gauge inactive/);
   }
 });
