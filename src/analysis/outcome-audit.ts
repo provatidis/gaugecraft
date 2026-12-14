@@ -11,6 +11,10 @@ import { HORIZON, incentives, median } from "./math.js";
 // Performance or changes a saved result.
 export const AUDIT_MEASURES = ["closing", "sampled", "counter"] as const;
 export type AuditMeasure = (typeof AUDIT_MEASURES)[number];
+// The counter credits whatever power was voting at each checkpoint, and samples
+// only bracket that power. The measure is withheld when the two brackets leave a
+// hold's counted fees further apart than this fraction of the larger.
+export const COUNTER_TOLERANCE = 0.1;
 
 export interface OutcomeAudit {
   forecastId: string;
@@ -115,6 +119,8 @@ export function auditOutcome(
   let sampled: Maybe = gross === null ? null : 0,
     shareTime: Maybe = 0,
     counter: Maybe = 0,
+    floor = 0,
+    ceiling = 0,
     credited = 0,
     moves = 0;
   for (let i = 1; i < cover.length; i++) {
@@ -182,7 +188,15 @@ export function auditOutcome(
       (seconds / span);
     credited += 1000 * perPower;
     // Existing power was credited perPower each; 1,000 more would take its share of that total.
-    counter += perPower * competitors * mine;
+    const taken = (power: number) => (perPower * power * 1000) / (power + 1000);
+    counter += taken(competitors);
+    floor += taken(Math.min(a.allocation!, b.allocation!));
+    ceiling += taken(Math.max(a.allocation!, b.allocation!));
+  }
+  if (counter !== null && ceiling - floor > COUNTER_TOLERANCE * ceiling) {
+    counter = null;
+    result.counterNote =
+      "Competing power moved where the fee counter advanced, so samples cannot say what it credited.";
   }
   result.incentives = incentive;
   result.closingFees = closing;
