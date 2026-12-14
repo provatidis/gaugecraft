@@ -56,6 +56,7 @@ test("the audit command rescores a restored copy without writing to it", async (
     const report = JSON.parse(await readFile(out, "utf8"));
     assert.equal(report.asOf, start + hold + 3600);
     assert.equal(report.counts.unreconciled, 0);
+    assert.equal(report.counts.counterWithheld, 0);
     const trial = report.picks.filter((p: any) => p.source === "trial");
     assert.equal(trial.length, 5);
     const fees = trial.find((p: any) => p.rule === "highestFees");

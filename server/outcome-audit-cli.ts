@@ -141,13 +141,15 @@ try {
       sampled:
         "Gross fees times the staked share interpolated through each sampled interval.",
       counter:
-        "Fees credited by the protocol's per-power counter, diluted by 1,000 added power. Not informative where competing power is far below 1,000.",
+        "Fees credited by the protocol's per-power counter, diluted by 1,000 added power. Withheld where competing power moved at a checkpoint; not informative where competing power is far below 1,000.",
     },
     counts: {
       picks: picks.length,
       scored: scored.length,
       unreconciled: scored.filter((p) => !p.audit!.reconciled).length,
       distinctForecasts: cache.size,
+      counterWithheld: scored.filter((p) => p.audit!.counterFees === null)
+        .length,
     },
     rules,
     pairs,
@@ -210,7 +212,7 @@ try {
   const usd = (v: number | null) =>
     v === null ? "     –" : v.toFixed(3).padStart(6);
   console.log(
-    `As of ${new Date(now * 1000).toISOString()}: ${picks.length} picks, ${scored.length} scored, ${report.counts.unreconciled} not rebuilt exactly.`,
+    `As of ${new Date(now * 1000).toISOString()}: ${picks.length} picks, ${scored.length} scored, ${report.counts.unreconciled} not rebuilt exactly, ${report.counts.counterWithheld} without a counter measure.`,
   );
   console.log(
     "\nMean earnings per 1,000 added power per hold, on holds with all three measures",

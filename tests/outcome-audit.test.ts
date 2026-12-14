@@ -124,6 +124,44 @@ test("an unusable counter or staked share withholds only its own measure", () =>
   close(b.counterFees, 10);
 });
 
+test("the counter is withheld where samples cannot fix the power it credited", () => {
+  // The only checkpoint lands in the half hour in which an empty pool gets its first votes.
+  const arriving = hold().map((s, i) => ({
+    ...s,
+    allocation: i < 49 ? 1e-18 : 9000,
+    feeAccumulator1: i < 49 ? "0" : String(STEP * 96n),
+  }));
+  const a = auditOutcome(
+    forecast(arriving[0], [arriving[0]]),
+    arriving,
+    t + HORIZON,
+  );
+  assert.equal(a.status, "proxy");
+  assert.equal(a.reconciled, true);
+  assert.equal(a.counterFees, null);
+  assert.equal(a.counterPer1000, null);
+  assert.equal(a.counterMoves, null);
+  assert.match(a.counterNote!, /power moved/);
+  assert.equal(auditTotal(a, "counter"), null);
+  assert.ok(a.closingFees !== null && a.sampledFees !== null);
+
+  // One of 96 checkpoints straddling a change in power stays well inside the tolerance.
+  const drifting = hold().map((s, i) => ({
+    ...s,
+    allocation: i < 49 ? 9000 : 12000,
+  }));
+  const b = auditOutcome(
+    forecast(drifting[0], [drifting[0]]),
+    drifting,
+    t + HORIZON,
+  );
+  const perPower = 100 / 96 / 9000,
+    taken = (power: number) => (perPower * power * 1000) / (power + 1000);
+  close(b.counterFees, 48 * taken(9000) + taken(10500) + 47 * taken(12000));
+  assert.equal(b.counterNote, null);
+  assert.equal(b.counterMoves, 96);
+});
+
 test("unsettled and incomplete holds carry the published reason and no measures", () => {
   const history = hold();
   const f = forecast(history[0], [history[0]]);
