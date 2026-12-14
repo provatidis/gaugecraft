@@ -32,6 +32,7 @@ interface RawPool extends PricePool {
   gaugeLiquidity: bigint;
   gauge: string;
   gaugeAlive: boolean;
+  emissionsCap: bigint;
   rewardsManager: string;
   poolFee: bigint;
   createdAt: number;
@@ -50,6 +51,29 @@ export interface SourceResult {
 }
 export interface Source {
   collect(config: ChainConfig): Promise<SourceResult>;
+}
+/**
+ * Whether an ordinary new vote can be placed on a pool's gauge. The protocol books one only
+ * for a registered, activated gauge whose emission cap is above zero, so a live gauge with a
+ * zero cap is not a candidate (LeafAllocationLibrary in the pinned V3 sources).
+ */
+export function voteStatus(
+  gaugeAlive: boolean,
+  emissionsCap: bigint,
+): { active: boolean; warning: string | null } {
+  if (!gaugeAlive)
+    return {
+      active: false,
+      warning:
+        "Gauge inactive: excluded from opportunity ranking and simulation.",
+    };
+  if (emissionsCap <= 0n)
+    return {
+      active: false,
+      warning:
+        "Emission cap is zero: the protocol does not book an ordinary new vote here. Excluded from opportunity ranking and simulation.",
+    };
+  return { active: true, warning: null };
 }
 export function poolId(chainId: number, address: string) {
   if (
@@ -306,10 +330,8 @@ export class AeroSource implements Source {
         warnings.push(
           "Incentive schedule or token USD price unavailable; reward total withheld.",
         );
-      if (!p.gaugeAlive)
-        warnings.push(
-          "Gauge inactive: excluded from opportunity ranking and simulation.",
-        );
+      const status = voteStatus(p.gaugeAlive, p.emissionsCap);
+      if (status.warning) warnings.push(status.warning);
       const feeAcc = values[i * 3 + 2] as bigint[] | null;
       const aeroPrice = prices[config.aero]?.usd ?? null;
       const rawPrices = Object.fromEntries(
@@ -333,7 +355,7 @@ export class AeroSource implements Source {
         token1: t1,
         poolType: Number(p.poolType),
         feeRaw: Number(p.poolFee),
-        active: p.gaugeAlive,
+        active: status.active,
         observedAt: at,
         retrievedAt,
         block: block.number.toString(),

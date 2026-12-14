@@ -26,6 +26,8 @@ Investigated 2026-10-22 UTC. This is MetaDEX03 research, not legacy weekly Aerod
 
 `ILeafVoter`: allocationCooldown() is configurable; gaugeStates(gauge) has separate emissions state. Gauge caps constrain LP emissions, not a guarantee of higher staking income.
 
+`V3/src/libraries/LeafAllocationLibrary.sol`: an ordinary new vote is booked only for a registered, activated gauge whose emissionCap(gauge) is above zero. A zero cap routes whitelisted token IDs only, and `CLGauge` reports no pending fees to the rewards manager while the cap is zero. Gaugecraft therefore marks a pool active only when Sugar's `gaugeAlive` is true and `emissionsCap` is above zero. An independent onchain check on December 14, 2026 found Sugar's `emissionsCap` equal to the registry's cap for all 36 trial forecasts it examined.
+
 ## Formulas
 
 - Stream USD over [t,t+48h] = rate/1e18/10^decimals × max(0,min(end,t+48h)-max(start,t)) × token USD price.

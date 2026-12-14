@@ -1795,8 +1795,10 @@ function Opportunities({
           <summary>How are these pools chosen?</summary>
           <p>
             Markets includes pools from the configured Aero registries that have
-            a gauge and a rewards manager. Inactive pools remain visible in the
-            directory.
+            a gauge and a rewards manager. A pool is marked Inactive when its
+            gauge is not live or its emission cap is zero, because the protocol
+            does not book an ordinary new vote there. Inactive pools remain
+            visible in the directory.
           </p>
           <p>
             Each opportunity needs positive modeled earnings, an active gauge, a
