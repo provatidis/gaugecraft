@@ -1,0 +1,21 @@
+{
+  // Emails the owner when the production health checks fail.
+  // DEPLOYMENT.md describes the rules and how to deploy and test it.
+  "name": "gaugecraft-health-alert",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-14",
+  "compatibility_flags": ["nodejs_compat"],
+  // Runs on a schedule only, so it gets no public address.
+  "workers_dev": false,
+  "preview_urls": false,
+  // scripts/check-health.ts runs as a command when it is the main module. Bundled
+  // into the Worker it would be, so that branch is compiled out.
+  "define": { "import.meta.main": "false" },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "vars": { "API_ORIGIN": "https://gaugecraft-production.up.railway.app" },
+  // The sender and recipient are secrets so that no address is committed.
+  "secrets": { "required": ["ALERT_FROM", "ALERT_TO"] },
+  "kv_namespaces": [{ "binding": "STATE" }],
+  "send_email": [{ "name": "ALERT_EMAIL" }],
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+}

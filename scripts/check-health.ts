@@ -15,7 +15,7 @@ async function probe(url: URL, check: Check, request: typeof fetch) {
     });
     if (response.status !== 200) {
       if (response.status === 503 && check === "storage") {
-        const report = await response.json().catch(() => null);
+        const report: any = await response.json().catch(() => null);
         const details = [];
         if (Number.isSafeInteger(report?.freeBytes) && report.freeBytes >= 0)
           details.push(`${Math.floor(report.freeBytes / 1024 ** 2)} MiB free`);
@@ -29,7 +29,7 @@ async function probe(url: URL, check: Check, request: typeof fetch) {
       response.headers.get("content-type")?.split(";")[0] !== "application/json"
     )
       return "Expected a JSON response";
-    const body = await response.json();
+    const body: any = await response.json();
     if (check === "live")
       return body?.status === "up" ? null : "Invalid liveness response";
     const now = Date.now() / 1000;
