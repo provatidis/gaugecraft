@@ -152,6 +152,20 @@ An independent replay rebuilt the completed trial holds from onchain checkpoints
 
 Run it on a restored backup, never on the volume the collector writes to. The command opens the database read-only and treats the copy’s newest live observation as the present, so repeating it on the same copy gives the same report. None of these measures is a realized wallet claim.
 
+### Registered comparison: a simple diluted rule
+
+Written on December 14, 2026, before the decisions it covers. The default rule ranks pools with a forecast and a stress case. This comparison asks whether those steps earn more than plain dilution of current rewards does. The simple rule is fixed here and will be scored once, offline, after the 30-hold trial ends in January 2027.
+
+- **Decisions.** Trial entries made after December 14, 2026, which are slots 14 to 29. Separately, every half-hourly decision saved after that date. Those overlap, so they amount to about one independent hold per 48 hours.
+- **Candidates.** The pools the default rule ranks at that decision. They are each pool’s newest observation retrieved by the decision time, kept if it is active and fresh, has a frozen forecast made no later than the decision, and passes the default rule’s gate: a history-based forecast, a fee window of 47 to 49 hours, non-negative eligible fees, allocation, projected allocation, projected fees and projected incentives, and a positive stress score. The set is rebuilt from stored observations and forecasts. A rebuild counts only if it reproduces the saved default pick at every decision it is used for.
+- **Score.** `rewards48hUsd × 1,000 / (allocation + 1,000)` from the candidate’s observation. The highest score wins, and a tie goes to the lower pool ID.
+- **Outcome.** The picked pool’s frozen forecast at that decision, scored by `pnpm audit:outcomes` like any other pick and read under `best`.
+- **Comparison.** Default rule minus simple rule, and each minus highest eligible fees, on decisions where both sides have an outcome. Report the mean, median, wins and losses, with decisions where both picked the same pool shown apart.
+
+Sixteen trial entries cannot settle the question. The result will be reported whichever way it falls. A change to this definition needs a dated note here.
+
+Benchmark selections are frozen after each successful collection cohort: persistence stress ranking, highest current Stake APR, highest estimated pool rewards, and highest eligible fee estimate. For new decisions, the persistence choice uses the same standard-stress ranking as Opportunities at 1,000 additional power, including its positive, priced, active and freshness requirements. Earlier frozen picks retain their original selection rules. Performance also compares mean forecast and observed earnings for the same top picks. Performance pairs the shortlist with each benchmark at the same saved decision time. Each pool’s 48-hour forecast starts at its own observation, so the two start times can differ. Each side must have a selected forecast and a complete, finite observed return proxy. The displayed means and their difference use only those matched windows and the original 1,000 additional reference power. Selecting the same pool is a valid match. Each benchmark can have a different sample. The expandable four-way comparison requires all four selections to have complete proxies in the same window. The 48-hour windows overlap, so they cannot be compounded or counted as independent trades.
+
 ## Freshness, reliability and remaining work
 
 JSON-RPC reads are sequential/rate-limited with three attempts, exponential backoff and jitter. Pool pages contain 15 entries and read batches contain up to 60 calls. Per-chain failures preserve earlier data and appear in the run log. Successful individual reads with missing reward supply or schedules produce partial observations. Both source block time and retrieval completion time are stored in UTC. Each source/chain/pool half-hour bucket is immutable after its first successful insert.
