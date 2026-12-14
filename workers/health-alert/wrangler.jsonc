@@ -15,7 +15,9 @@
   "vars": { "API_ORIGIN": "https://gaugecraft-production.up.railway.app" },
   // The sender and recipient are secrets so that no address is committed.
   "secrets": { "required": ["ALERT_FROM", "ALERT_TO"] },
-  "kv_namespaces": [{ "binding": "STATE" }],
+  "kv_namespaces": [
+    { "binding": "STATE", "id": "3cc98892ebeb4232840a3c97e7dba0f9" },
+  ],
   "send_email": [{ "name": "ALERT_EMAIL" }],
   "observability": { "enabled": true, "traces": { "enabled": true } },
 }
