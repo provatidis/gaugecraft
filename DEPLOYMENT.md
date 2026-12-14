@@ -153,6 +153,23 @@ The [production health workflow](https://github.com/provatidis/gaugecraft/action
 
 GitHub delivers scheduled run notifications to [the account that last changed the schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). Keep Actions failure notifications enabled and verify the inbox after a real alert. Scheduled jobs can be delayed or dropped, and GitHub can suspend them after 60 days without repository activity. Check the last scheduled run regularly. A green check confirms the three endpoints at probe time. It does not confirm delivery to a phone or the ability to restore a backup.
 
+### Email alerts from a Cloudflare Worker
+
+In the first 16 hours after the health workflow was added on December 13, 2026, GitHub started one scheduled run of about 200 that were due. The workflow therefore cannot be the only alert. `workers/health-alert` is a scheduled Cloudflare Worker that runs the same three checks, from the same `scripts/check-health.ts`, every five minutes and emails the owner.
+
+| Event                                                     | Email                                              |
+| --------------------------------------------------------- | -------------------------------------------------- |
+| Any check fails on two runs in a row                      | One alert naming each failing check and its reason |
+| A different set of checks is failing                      | One changed alert                                  |
+| The same checks still fail six hours after the last email | One reminder                                       |
+| Every check passes on two runs in a row                   | One recovery notice                                |
+
+A single failed run, such as a restart during a deployment, sends nothing. A delivery that fails is retried on the next run. The Worker keeps one small record in a KV namespace and has no public address.
+
+It needs three things in the Cloudflare account: a KV namespace bound as `STATE`, a domain with Email Routing enabled, and a verified destination address. The sender and recipient are the secrets `ALERT_FROM`, an address on that domain, and `ALERT_TO`, the verified address, so neither is committed. `pnpm alert:check` type-checks the Worker and `pnpm alert:deploy` publishes it with Wrangler.
+
+To prove delivery end to end, write any value to the key `test` in the `STATE` namespace. The next run sends a test email with the live result of the three checks and removes the key. Nothing reports a Worker that has stopped running, so repeat that test after changing the Worker or the Cloudflare account.
+
 On Railway startup the private service logs include **Volume inventory** and **Volume entry** records. They report the database directory's filesystem usage and metadata for up to 64 entries. Names are hashed. Hard links can share an inode, so count those bytes only once. The inventory never follows symlinks or classifies a file as safe to remove. Protect the active database, its journals, the pilot ledger and backup status. Verify any inactive copy on independent storage before relocating it. Use a separate filesystem for recovery drills and allow space for both compressed and expanded copies.
 
 Acceptance requires all seven networks collecting for at least 48 hours, source timestamps advancing, restart and deployment survival, a real R2 restore into a separate environment with matching fingerprints, and confirmed alerts. Record actual gaps or missing inputs; infrastructure cannot recreate observations missed before migration. No claim of uninterrupted collection or completed migration should be made before this evidence exists.
