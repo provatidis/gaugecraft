@@ -1,4 +1,10 @@
-import type { Evaluation, Forecast, Maybe, Snapshot } from "../shared/types.js";
+import type {
+  Evaluation,
+  Forecast,
+  Maybe,
+  Snapshot,
+  Token,
+} from "../shared/types.js";
 import { evaluateForecast } from "./forecast.js";
 import type { FeeTapeLookup } from "./fee-window.js";
 import { HORIZON, incentives, median } from "./math.js";
@@ -6,15 +12,31 @@ import { HORIZON, incentives, median } from "./math.js";
 // Offline measurement audit. The published outcome applies the staked share at
 // the closing observation to all 48 hours of gross fees. This rescoring keeps
 // the published incentives, competing power and fee timing, and replaces only
-// the fee measure: once with the staked share sampled through the hold, and
-// once with the protocol's own per-power fee counter. Nothing here feeds
-// Performance or changes a saved result.
-export const AUDIT_MEASURES = ["closing", "sampled", "counter"] as const;
+// the fee measure: with the staked share sampled through the hold, with the
+// protocol's own per-power fee counter, and with the growth in the voter fees
+// a concentrated pool holds pending. "best" names the one to read for a hold.
+// Nothing here feeds Performance or changes a saved result.
+export const AUDIT_MEASURES = [
+  "closing",
+  "sampled",
+  "counter",
+  "accrued",
+  "best",
+] as const;
 export type AuditMeasure = (typeof AUDIT_MEASURES)[number];
+export const BEST_BASES = ["counter", "accrued", "closing"] as const;
+export type BestBasis = (typeof BEST_BASES)[number];
 // The counter credits whatever power was voting at each checkpoint, and samples
 // only bracket that power. The measure is withheld when the two brackets leave a
-// hold's counted fees further apart than this fraction of the larger.
+// hold's counted fees further apart than this fraction of the larger. The accrued
+// measure leans on the same credit where fees are handed over, under the same limit.
 export const COUNTER_TOLERANCE = 0.1;
+// The counter settles fees only when a vote changes. Where it advanced in at least
+// half of a hold's 96 half hours it tracks what accrued, and is read. Elsewhere it
+// can settle earlier fees or leave late ones waiting, and the accrued measure is read.
+export const COUNTER_MOVES = 48;
+// How far before a hold the accrued measure reads, to learn what was already credited.
+export const ACCRUED_WARMUP = HORIZON;
 
 export interface OutcomeAudit {
   forecastId: string;
@@ -36,6 +58,12 @@ export interface OutcomeAudit {
   counterNote: string | null;
   // Intervals in which either token counter advanced. Few moves mean lumpy checkpoints.
   counterMoves: number | null;
+  // Voter fees that accrued in the pool during the hold. Concentrated pools only.
+  accruedFees: Maybe;
+  accruedNote: string | null;
+  // The counter where it advanced often, else accrued, else the published fees.
+  bestFees: Maybe;
+  bestBasis: BestBasis | null;
   grossFees: Maybe;
   closingShare: Maybe;
   meanShare: Maybe;
@@ -59,12 +87,110 @@ const blank = (f: Forecast, e: Evaluation): OutcomeAudit => ({
   counterPer1000: null,
   counterNote: null,
   counterMoves: null,
+  accruedFees: null,
+  accruedNote: null,
+  bestFees: null,
+  bestBasis: null,
   grossFees: null,
   closingShare: null,
   meanShare: null,
   meanCompetingPower: null,
   intervals: 0,
 });
+
+const units = (raw: unknown, decimals: number): Maybe =>
+  typeof raw === "string" && /^\d+$/.test(raw)
+    ? Number(raw) / 10 ** decimals
+    : null;
+
+// Voter fees that accrued in each sampled interval of a concentrated pool, in dollars.
+// The pool holds them as a pending balance that grows with every swap, so between two
+// readings the growth is the accrual. A hand-over to the rewards contract empties the
+// balance. The counter then says what was credited, and adding back what an earlier
+// checkpoint had already credited gives what the balance reached before it emptied.
+// "doubt" is how far that figure moves if the credit went to the power sampled after
+// the interval instead of before it.
+function accruals(
+  rows: Snapshot[],
+  price: (token: Token) => number | undefined,
+): ({ usd: number; doubt: number } | null)[] {
+  // Per token: how much of the pending balance a checkpoint has already credited, and fees
+  // handed over while nobody was voting, which the rewards contract holds for a later credit.
+  // Before the first reading nothing is taken as credited, which is exact after a hand-over.
+  let known = [0, 0],
+    waiting = [0, 0];
+  return rows.map((b, i) => {
+    if (!i) return null;
+    const a = rows[i - 1],
+      tokens = [a.token0, a.token1],
+      before = [a.raw.token0Fees, a.raw.token1Fees],
+      after = [b.raw.token0Fees, b.raw.token1Fees],
+      counters = [
+        [a.feeAccumulator0, b.feeAccumulator0],
+        [a.feeAccumulator1, b.feeAccumulator1],
+      ];
+    const reads = tokens.flatMap((token, j) => {
+      const was = units(before[j], token.decimals),
+        is = units(after[j], token.decimals),
+        [from, to] = counters[j];
+      if (was === null || is === null || from === null || to === null)
+        return [];
+      const counted = Number(BigInt(to) - BigInt(from)) / 10 ** token.decimals;
+      // What the counter newly credited to power of this size, past what had been waiting.
+      const credit = (power: number) =>
+        Math.max(1e-6 * counted * power - waiting[j], 0);
+      return counted < 0
+        ? []
+        : [{ was, is, counted, credit, usd: price(token) }];
+    });
+    if (a.allocation === null || b.allocation === null || reads.length < 2) {
+      known = [0, 0];
+      waiting = [0, 0];
+      return null;
+    }
+    const from = a.allocation,
+      to = b.allocation,
+      steady = Math.abs(to - from) <= 0.02 * Math.max(from, to, 1e-9);
+    // A balance that fell was handed over. So was one that grew by less than the counter
+    // credited, where power held still enough to say what the counter credited.
+    const handed = reads.some(
+      (r, j) =>
+        r.is < r.was - 1e-12 ||
+        (steady &&
+          r.credit(from) > 1.02 * Math.max(r.is - known[j], 0) + 1e-9 &&
+          r.credit(from) * (r.usd ?? 0) > 0.01),
+    );
+    const silent = reads.every((r) => r.counted === 0);
+    let usd = 0,
+      doubt = 0,
+      unpriced = false;
+    reads.forEach((r, j) => {
+      const grew = r.is >= r.was ? r.is - r.was : r.is;
+      const reached = (credit: number) =>
+        Math.max(credit - (r.was - known[j]) + r.is, grew, 0);
+      // The credit went to the power voting before the change that caused it.
+      const accrued = handed
+        ? reached(r.credit(from))
+        : Math.max(r.is - r.was, 0);
+      if (accrued > 0 && r.usd === undefined) unpriced = true;
+      usd += accrued * (r.usd ?? 0);
+      if (handed)
+        doubt += Math.abs(reached(r.credit(to)) - accrued) * (r.usd ?? 0);
+      const moved = r.credit(from);
+      if (r.counted > 0) waiting[j] = 0;
+      else if (handed && silent) waiting[j] += Math.max(r.was - known[j], 0);
+      // A checkpoint moves the bookmark up to the balance it found. A hand-over clears it.
+      if (handed) known[j] = 0;
+      else if (r.counted > 0)
+        known[j] = Math.min(Math.max(known[j] + moved, r.was), r.is);
+    });
+    if (unpriced) return null;
+    // A gauge with a zero emission cap reports no pending fees, so voters are credited nothing.
+    return String(b.raw.emissionsCap) === "0"
+      ? { usd: 0, doubt: 0 }
+      : { usd, doubt };
+  });
+}
 
 export function auditOutcome(
   f: Forecast,
@@ -81,15 +207,15 @@ export function auditOutcome(
   )
     return result;
   // Rebuild the exact observations the published outcome integrated over.
-  const rows = history
+  const pool = history
     .filter(
       (s) =>
         s.id === f.poolId &&
         s.mode === f.mode &&
-        s.observedAt >= f.madeAt - 45 * 60 &&
         s.observedAt <= Math.min(now, f.dueAt + 45 * 60),
     )
     .sort((a, b) => a.observedAt - b.observedAt);
+  const rows = pool.filter((s) => s.observedAt >= f.madeAt - 45 * 60);
   const end = rows.find((s) => s.observedAt >= f.dueAt)!;
   const anchor = rows.filter((s) => s.observedAt <= f.madeAt).at(-1)!;
   const cover = rows.filter(
@@ -123,6 +249,18 @@ export function auditOutcome(
     ceiling = 0,
     credited = 0,
     moves = 0;
+  // Earlier readings, where the caller supplies them, show what was credited before the hold.
+  const series = pool.filter(
+    (s) =>
+      s.observedAt >= f.madeAt - ACCRUED_WARMUP - 45 * 60 &&
+      s.observedAt <= end.observedAt,
+  );
+  const accrual = f.input.poolType > 0 ? accruals(series, price) : null;
+  const lead = series.length - cover.length;
+  let accrued: Maybe = accrual ? 0 : null,
+    doubt = 0;
+  if (!accrual)
+    result.accruedNote = "The accrued measure covers concentrated pools only.";
   for (let i = 1; i < cover.length; i++) {
     const a = cover[i - 1],
       b = cover[i],
@@ -151,6 +289,20 @@ export function auditOutcome(
       shareTime += staked * seconds;
       if (sampled !== null)
         sampled += (mine * gross! * staked * seconds) / HORIZON;
+    }
+
+    if (accrued !== null) {
+      const part = accrual![lead + i];
+      if (!part) {
+        accrued = null;
+        result.accruedNote =
+          "A pending fee, counter or price reading is missing during the hold.";
+      } else {
+        // The part of the interval inside the hold, and of that, what 1,000 more power takes.
+        const taken = (seconds / span) * mine;
+        accrued += part.usd * taken;
+        doubt += part.doubt * taken;
+      }
     }
 
     if (counter === null) continue;
@@ -198,12 +350,25 @@ export function auditOutcome(
     result.counterNote =
       "Competing power moved where the fee counter advanced, so samples cannot say what it credited.";
   }
+  if (accrued !== null && doubt > COUNTER_TOLERANCE * accrued) {
+    accrued = null;
+    result.accruedNote =
+      "Competing power moved where fees were handed over, so samples cannot say how much had accrued.";
+  }
+  const busy = counter !== null && moves >= COUNTER_MOVES;
   result.incentives = incentive;
   result.closingFees = closing;
   result.sampledFees = sampled;
   result.counterFees = counter;
   result.counterPer1000 = counter === null ? null : credited;
   result.counterMoves = counter === null ? null : moves;
+  result.accruedFees = accrued;
+  result.bestFees = busy ? counter : (accrued ?? closing);
+  result.bestBasis = busy
+    ? "counter"
+    : accrued !== null
+      ? "accrued"
+      : "closing";
   result.meanShare = shareTime === null || !held ? null : shareTime / held;
   result.meanCompetingPower = held ? powerTime / held : null;
   result.reconciled =
@@ -213,12 +378,7 @@ export function auditOutcome(
 }
 
 export const auditTotal = (a: OutcomeAudit, measure: AuditMeasure): Maybe => {
-  const fees =
-    measure === "closing"
-      ? a.closingFees
-      : measure === "sampled"
-        ? a.sampledFees
-        : a.counterFees;
+  const fees = a[`${measure}Fees`];
   return fees === null || a.incentives === null ? null : fees + a.incentives;
 };
 
@@ -237,13 +397,18 @@ export interface RuleSummary {
   rule: string;
   picks: number;
   scored: number;
-  // Picks with all three measures, so the three means describe the same holds.
+  // Picks with every measure, so the means describe the same holds. Basic pools
+  // have no accrued measure and are left out.
   matched: number;
   mean: Record<AuditMeasure, Maybe>;
   median: Record<AuditMeasure, Maybe>;
   // The same, limited to pools with enough competing power for the counter to speak.
   informative: number;
   informativeMean: Record<AuditMeasure, Maybe>;
+  // The best measure over every scored pick, and how many picks rest on each basis.
+  best: Maybe;
+  bestMedian: Maybe;
+  basis: Record<BestBasis, number>;
   // Share of the published result that came from incentives, over scored picks.
   incentiveShare: Maybe;
 }
@@ -293,6 +458,7 @@ export function summarizeRules(
       (a) => (a.meanCompetingPower ?? 0) >= minimumPower,
     );
     const published = scored.reduce((sum, a) => sum + a.published!, 0);
+    const best = scored.flatMap((a) => auditTotal(a, "best") ?? []);
     return {
       source: group[0].source,
       rule: group[0].rule,
@@ -303,6 +469,14 @@ export function summarizeRules(
       median: perMeasure(matched, median),
       informative: informative.length,
       informativeMean: perMeasure(informative, mean),
+      best: mean(best),
+      bestMedian: median(best),
+      basis: Object.fromEntries(
+        BEST_BASES.map((b) => [
+          b,
+          scored.filter((a) => a.bestBasis === b).length,
+        ]),
+      ) as Record<BestBasis, number>,
       incentiveShare:
         published > 0
           ? scored.reduce((sum, a) => sum + (a.incentives ?? 0), 0) / published

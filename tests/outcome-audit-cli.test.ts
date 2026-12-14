@@ -27,6 +27,12 @@ test("the audit command rescores a restored copy without writing to it", async (
           programs: [],
           feeAccumulator0: "0",
           feeAccumulator1: String(Math.floor((at - start + hold) / 1800) * 1e9),
+          // The pending voter fee balance the accrued measure reads from raw evidence.
+          raw: {
+            token0Fees: "0",
+            token1Fees: String(Math.floor((at - start + hold) / 1800) * 1e10),
+            emissionsCap: "1",
+          },
         })),
       );
       store.saveDecision("live", at + 10);
@@ -64,6 +70,10 @@ test("the audit command rescores a restored copy without writing to it", async (
     assert.equal(fees.audit.reconciled, true);
     assert.equal(fees.audit.counterMoves, 96);
     assert.ok(fees.audit.counterFees > 0 && fees.audit.sampledFees > 0);
+    assert.equal(report.counts.accruedWithheld, 0);
+    assert.ok(fees.audit.accruedFees > 0);
+    assert.equal(fees.audit.bestBasis, "counter");
+    assert.equal(fees.audit.bestFees, fees.audit.counterFees);
     // Rolling decisions that matured inside the copy are scored as well.
     assert.ok(report.picks.some((p: any) => p.source === "rolling"));
     assert.ok(
@@ -74,6 +84,7 @@ test("the audit command rescores a restored copy without writing to it", async (
     const lines = (await readFile(csv, "utf8")).trim().split("\n");
     assert.equal(lines.length, report.picks.length + 1);
     assert.match(lines[0], /^source,decision,at,rule,label/);
+    assert.match(lines[0], /,counter,accrued,best,bestBasis,/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
