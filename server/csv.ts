@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type { Snapshot } from "../src/shared/types.js";
 export function csvCell(value: unknown): string {
   let text = value == null ? "" : String(value);
@@ -53,6 +54,23 @@ export function* csvLines(rows: Iterable<Snapshot>): Generator<string> {
     ]
       .map(csvCell)
       .join(",") + "\n";
+  }
+}
+/**
+ * Passes rows on in short bursts and lets other work run between them. Decoding is
+ * synchronous, so a long export would otherwise hold up every request and the
+ * collector until it finished.
+ */
+export async function* inTurns<T>(
+  rows: Iterable<T>,
+  burstMs = 10,
+): AsyncGenerator<T> {
+  let burstEnds = performance.now() + burstMs;
+  for (const row of rows) {
+    yield row;
+    if (performance.now() < burstEnds) continue;
+    await setImmediate();
+    burstEnds = performance.now() + burstMs;
   }
 }
 export function toCsv(rows: Iterable<Snapshot>) {

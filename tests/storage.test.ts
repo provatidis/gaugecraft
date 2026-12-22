@@ -30,7 +30,7 @@ import {
   PROSPECTIVE_GRACE,
   PROSPECTIVE_START,
 } from "../src/shared/prospective.js";
-import { csvLines, toCsv } from "../server/csv.js";
+import { csvLines, inTurns, toCsv } from "../server/csv.js";
 const t = 1792656000;
 function legacy(path: string, mismatched = false) {
   const db = new DatabaseSync(path);
@@ -233,6 +233,35 @@ test("CSV rows are generated lazily and retain the existing export format", () =
     [...csvLines([demoSnapshot(t)])].join(""),
     toCsv([demoSnapshot(t)]),
   );
+});
+test("a long export lets other work run, keeps every row in order and closes its source when abandoned", async () => {
+  let closed = 0;
+  function* slowRows() {
+    try {
+      for (let i = 0; i < 30; i++) {
+        const until = performance.now() + 2;
+        while (performance.now() < until);
+        yield i;
+      }
+    } finally {
+      closed++;
+    }
+  }
+  let turns = 0;
+  const other = setInterval(() => turns++, 1);
+  try {
+    const rows: number[] = [];
+    for await (const row of inTurns(slowRows(), 5)) rows.push(row);
+    assert.deepEqual(
+      rows,
+      Array.from({ length: 30 }, (_, i) => i),
+    );
+    assert.ok(turns >= 3, `other work ran ${turns} times`);
+    for await (const row of inTurns(slowRows(), 5)) if (row === 10) break;
+    assert.equal(closed, 2);
+  } finally {
+    clearInterval(other);
+  }
 });
 test("hosted API remains read-only, distinguishes liveness from stale data, and streams bounded history", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gc-http-"));

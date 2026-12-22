@@ -14,7 +14,7 @@ import { performance } from "./performance.js";
 import { feeTapeRevision } from "./fee-tape-evidence.js";
 import { prospectiveEntries } from "./prospective-store.js";
 import { nextProspectiveChange } from "./prospective-performance.js";
-import { csvLines } from "./csv.js";
+import { csvLines, inTurns } from "./csv.js";
 import { configuredChains } from "./collector.js";
 import { dataHealth } from "../src/analysis/freshness.js";
 import { chartPoint } from "./pages-export.js";
@@ -417,7 +417,7 @@ export function handler(
             mode === "demo"
               ? reader.fixtureExport(30)
               : reader.observations(mode, end - 30 * 86400, end, false);
-          await pipeline(Readable.from(csvLines(observations)), res);
+          await pipeline(Readable.from(inTurns(csvLines(observations))), res);
         } finally {
           reader.close();
         }
