@@ -16,6 +16,7 @@ import {
 import { digest, RecordCodec } from "./storage-codec.js";
 export const databasePath = () =>
   resolve(process.env.GAUGECRAFT_DB || "data/gaugecraft.sqlite");
+const bucketOf = (at: number) => Math.floor(at / 1800);
 export class Store {
   db: DatabaseSync;
   private leaseOwner = randomUUID();
@@ -211,7 +212,7 @@ export class Store {
           throw new Error("Pool identity mismatch");
         if (!["live", "demo"].includes(s.mode))
           throw new Error("Invalid source mode");
-        const bucket = Math.floor(s.observedAt / 1800);
+        const bucket = bucketOf(s.observedAt);
         if (existing.get(s.mode, s.id, bucket)) continue;
         const hash = digest(s);
         const { raw, ...metrics } = s;
@@ -269,11 +270,13 @@ export class Store {
     to = Number.MAX_SAFE_INTEGER,
     includeRaw = true,
   ): Snapshot[] {
+    // One observation per pool and half hour, so bucket order is time order and
+    // the primary key serves this without an index of its own.
     return this.db
       .prepare(
-        "SELECT body,raw_hash FROM snapshots WHERE mode=? AND pool_id=? AND at>=? AND at<=? ORDER BY at",
+        "SELECT body,raw_hash FROM snapshots WHERE mode=? AND pool_id=? AND bucket>=? AND bucket<=? AND at>=? AND at<=? ORDER BY bucket",
       )
-      .all(mode, id, from, to)
+      .all(mode, id, bucketOf(from), bucketOf(to), from, to)
       .map((r) => this.snapshot(r, includeRaw));
   }
   latestInWindow(
@@ -285,28 +288,37 @@ export class Store {
   ): Snapshot | undefined {
     const row = this.db
       .prepare(
-        "SELECT body,raw_hash FROM snapshots WHERE mode=? AND pool_id=? AND at>=? AND at<=? ORDER BY at DESC LIMIT 1",
+        "SELECT body,raw_hash FROM snapshots WHERE mode=? AND pool_id=? AND bucket>=? AND bucket<=? AND at>=? AND at<=? ORDER BY bucket DESC LIMIT 1",
       )
-      .get(mode, id, from, to);
+      .get(mode, id, bucketOf(from), bucketOf(to), from, to);
     return row ? this.snapshot(row, includeRaw) : undefined;
   }
   private latestRows(table: "snapshots" | "forecasts", mode: Mode) {
-    const time = table === "snapshots" ? "at" : "made_at";
-    // The (mode, pool_id, time) indexes let SQLite jump from pool to pool.
-    // A grouped MAX scans every historical index entry on each collection.
+    // Both primary keys sort by mode, pool and time: a forecast ID is
+    // mode:pool:madeAt:model. SQLite can jump from pool to pool, where a grouped
+    // MAX would scan every historical entry on each collection. Every forecast
+    // refers to a stored observation, so snapshots list all pools for both.
+    const [time, newest] =
+      table === "snapshots"
+        ? [
+            "at",
+            "SELECT rowid FROM snapshots WHERE mode=$mode AND pool_id=pools.pool_id ORDER BY bucket DESC LIMIT 1",
+          ]
+        : [
+            "made_at",
+            "SELECT rowid FROM forecasts WHERE id>$mode||':'||pools.pool_id||':' AND id<$mode||':'||pools.pool_id||';' ORDER BY id DESC LIMIT 1",
+          ];
     return this.db
       .prepare(
         `WITH RECURSIVE pools(pool_id) AS (
-           SELECT MIN(pool_id) FROM ${table} WHERE mode=$mode
+           SELECT MIN(pool_id) FROM snapshots WHERE mode=$mode
            UNION ALL
-           SELECT (SELECT MIN(next.pool_id) FROM ${table} next
+           SELECT (SELECT MIN(next.pool_id) FROM snapshots next
                    WHERE next.mode=$mode AND next.pool_id>pools.pool_id)
            FROM pools WHERE pool_id IS NOT NULL
          )
-         SELECT r.* FROM pools CROSS JOIN ${table} r ON r.rowid=(
-           SELECT rowid FROM ${table} WHERE mode=$mode AND pool_id=pools.pool_id
-           ORDER BY ${time} DESC, rowid DESC LIMIT 1
-         ) WHERE pools.pool_id IS NOT NULL ORDER BY r.${time}, r.pool_id`,
+         SELECT r.* FROM pools CROSS JOIN ${table} r ON r.rowid=(${newest})
+         WHERE pools.pool_id IS NOT NULL ORDER BY r.${time}, r.pool_id`,
       )
       .all({ mode });
   }
@@ -357,7 +369,8 @@ export class Store {
         `
       SELECT s.body,s.raw_hash FROM snapshots s
       WHERE s.mode='demo' AND s.at >= (
-        SELECT MAX(p.at) FROM snapshots p WHERE p.mode=s.mode AND p.pool_id=s.pool_id
+        SELECT p.at FROM snapshots p WHERE p.mode=s.mode AND p.pool_id=s.pool_id
+        ORDER BY p.bucket DESC LIMIT 1
       ) - ?
       ORDER BY s.at,s.pool_id`,
       )

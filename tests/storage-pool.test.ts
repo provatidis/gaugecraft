@@ -141,3 +141,87 @@ test("pool dictionaries survive cache eviction and VACUUM, and missing dictionar
     store.close();
   }
 });
+
+test("latest records and time windows match a full search and need no index beyond the primary keys", () => {
+  const store = new Store(":memory:");
+  const t = 1800000000;
+  const live = (at: number, pool: number) => ({
+    ...demoSnapshot(at, pool),
+    mode: "live" as const,
+  });
+  try {
+    // Uneven histories, a gap, observations off the half hour and a pool whose
+    // latest observation was collected without a forecast.
+    store.ingest([
+      ...[0, 1, 2, 3, 9].map((i) => live(t - i * 1800 + 7, 0)),
+      ...[1, 2, 5].map((i) => live(t - i * 1800 + 1799, 1)),
+      live(t - 86400 * 40, 2),
+      ...[0, 4].map((i) => demoSnapshot(t - i * 1800, 3)),
+    ]);
+    store.ingest([live(t + 1800, 1)], false);
+    const rows = [...store.observations("live")];
+    const newest = <T>(
+      all: T[],
+      pool: (x: T) => string,
+      at: (x: T) => number,
+    ) =>
+      [...new Set(all.map(pool))]
+        .map(
+          (id) =>
+            all.filter((x) => pool(x) === id).sort((a, b) => at(b) - at(a))[0],
+        )
+        .sort((a, b) => at(a) - at(b) || (pool(a) < pool(b) ? -1 : 1));
+    const check = () => {
+      assert.deepEqual(
+        store.latest("live"),
+        newest(
+          rows,
+          (s) => s.id,
+          (s) => s.observedAt,
+        ),
+      );
+      const frozen = new Map(
+        newest(
+          [...store.frozenForecasts("live")],
+          (f) => f.poolId,
+          (f) => f.madeAt,
+        ).map((f) => [f.poolId, f]),
+      );
+      const inputs = store.latestMarketInputs("live");
+      assert.equal(inputs.length, 3);
+      for (const { snapshot, frozen: found } of inputs) {
+        const last = frozen.get(snapshot.id)!;
+        const current = last.input.observedAt === snapshot.observedAt;
+        assert.equal(found?.id ?? null, current ? last.id : null);
+      }
+      for (const id of new Set(rows.map((s) => s.id)))
+        for (const [from, to] of [
+          [0, Number.MAX_SAFE_INTEGER],
+          [t - 1800 + 7, t + 7],
+          [t - 1800 + 8, t + 6],
+          [t - 5 * 1800, t],
+          [t + 1, t],
+        ]) {
+          const expected = rows.filter(
+            (s) => s.id === id && s.observedAt >= from && s.observedAt <= to,
+          );
+          assert.deepEqual(store.history("live", id, from, to), expected);
+          assert.deepEqual(
+            store.latestInWindow("live", id, from, to),
+            expected.at(-1),
+          );
+        }
+    };
+    store.db.exec(`
+      CREATE INDEX IF NOT EXISTS snapshot_history ON snapshots(mode,pool_id,at);
+      CREATE INDEX IF NOT EXISTS forecast_pool ON forecasts(mode,pool_id,made_at);
+      CREATE INDEX IF NOT EXISTS forecast_due ON forecasts(mode,due_at,made_at);`);
+    check();
+    store.db.exec(
+      "DROP INDEX snapshot_history; DROP INDEX forecast_pool; DROP INDEX forecast_due",
+    );
+    check();
+  } finally {
+    store.close();
+  }
+});

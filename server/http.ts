@@ -138,7 +138,7 @@ export function handler(
   // maturity, a saved decision's maturity, or a stored future observation.
   const nextEvaluation = store.db.prepare(`
     SELECT MIN(at) AS at FROM (
-      SELECT MIN(due_at) AS at FROM forecasts WHERE mode=$mode AND due_at>$now
+      SELECT MIN(made_at)+172800 AS at FROM forecasts WHERE mode=$mode AND made_at>$now-172800
       UNION ALL SELECT MIN(at)+172800 FROM decisions WHERE mode=$mode AND at>$now-172800
       UNION ALL SELECT MIN(at) FROM snapshots WHERE mode=$mode AND at>$now
     )`);
@@ -382,9 +382,9 @@ export function handler(
                 ? Number(
                     store.db
                       .prepare(
-                        "SELECT MAX(at) AS at FROM snapshots WHERE mode=? AND pool_id=?",
+                        "SELECT at FROM snapshots WHERE mode=? AND pool_id=? ORDER BY bucket DESC LIMIT 1",
                       )
-                      .get(mode, id)!.at ?? 0,
+                      .get(mode, id)?.at ?? 0,
                   )
                 : clock();
             return store
