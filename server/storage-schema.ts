@@ -14,13 +14,25 @@ CREATE TABLE IF NOT EXISTS storage_repack(kind TEXT PRIMARY KEY,last_rowid INTEG
 const schema = `
 CREATE TABLE raw_evidence(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE snapshots(mode TEXT NOT NULL,pool_id TEXT NOT NULL,bucket INTEGER NOT NULL,at INTEGER NOT NULL,chain_id INTEGER NOT NULL,block TEXT NOT NULL,body BLOB NOT NULL,input_hash TEXT NOT NULL UNIQUE,raw_hash TEXT NOT NULL REFERENCES raw_evidence(hash),PRIMARY KEY(mode,pool_id,bucket));
-CREATE INDEX snapshot_history ON snapshots(mode,pool_id,at);
 CREATE INDEX snapshot_export ON snapshots(mode,at,pool_id);
 CREATE TABLE forecasts(id TEXT PRIMARY KEY,mode TEXT NOT NULL,pool_id TEXT NOT NULL,made_at INTEGER NOT NULL,due_at INTEGER NOT NULL,body BLOB NOT NULL,input_hash TEXT NOT NULL REFERENCES snapshots(input_hash));
 CREATE INDEX forecast_dates ON forecasts(mode,made_at,due_at);
-CREATE INDEX forecast_pool ON forecasts(mode,pool_id,made_at);
-CREATE INDEX forecast_due ON forecasts(mode,due_at,made_at);
 `;
+// Repeated what the primary keys and forecast_dates already hold, at about 175
+// bytes for each observation. Versions that still query through them need them back.
+const redundantIndexes = {
+  snapshot_history: "snapshots(mode,pool_id,at)",
+  forecast_pool: "forecasts(mode,pool_id,made_at)",
+  forecast_due: "forecasts(mode,due_at,made_at)",
+};
+function removeRedundantIndexes(db: DatabaseSync) {
+  for (const name of Object.keys(redundantIndexes))
+    db.exec(`DROP INDEX IF EXISTS ${name}`);
+}
+export function restoreRedundantIndexes(db: DatabaseSync) {
+  for (const [name, columns] of Object.entries(redundantIndexes))
+    db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${columns}`);
+}
 const operational = `
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,startedAt INTEGER NOT NULL,finishedAt INTEGER,chainId INTEGER NOT NULL,mode TEXT NOT NULL,status TEXT NOT NULL,poolCount INTEGER NOT NULL DEFAULT 0,error TEXT);
 CREATE TABLE IF NOT EXISTS leases(name TEXT PRIMARY KEY,until INTEGER NOT NULL,owner TEXT,pid INTEGER);
@@ -40,13 +52,18 @@ export function restartRepack(db: DatabaseSync) {
 
 export function initialize(db: DatabaseSync) {
   const v = version(db);
-  if (v === STORAGE_VERSION) return;
+  if (v === STORAGE_VERSION) {
+    // Freed pages stay in the file for later writes. No record is touched.
+    removeRedundantIndexes(db);
+    return;
+  }
   if (v === 3 || v === 4) {
     // Metadata only. Retain all original gzip and table-wide zlib dictionaries.
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec(packing);
       restartRepack(db);
+      removeRedundantIndexes(db);
       db.exec(`PRAGMA user_version=${STORAGE_VERSION}; COMMIT`);
     } catch (error) {
       db.exec("ROLLBACK");

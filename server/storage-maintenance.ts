@@ -26,6 +26,7 @@ import {
   migrateSchema,
   readableVersions,
   restartRepack,
+  restoreRedundantIndexes,
   version,
   STORAGE_VERSION,
 } from "./storage-schema.js";
@@ -158,6 +159,7 @@ function restoreLegacyFormat(db: DatabaseSync, target: 3 | 4) {
         last = Number(rows.at(-1)!.rowid);
       }
     }
+    restoreRedundantIndexes(db);
     if (target === 3) {
       db.exec("DROP TABLE storage_repack; DROP TABLE storage_dictionaries;");
     } else {

@@ -8,6 +8,8 @@ Storage v5 keeps the complete observation and forecast ledgers. Repeated fields 
 
 The first v5 writer on v3 or v4 records the historical upper row IDs and upgrades the metadata in a transaction. Use one writer and stop older versions first. After successful collection, the service scans up to 12,288 historical rows in batches of 128, stopping between batches after one minute at most or before the next half hour. It replaces a body only when smaller and byte-identical after decoding. Batches restore original row IDs and save progress in the same transaction. Work yields between batches and pauses for backups, shutdown or an accumulating WAL. `REPACK_ROWS_PER_COLLECTION=0` disables the historical pass. New writes still use v5.
 
+Three indexes that repeated other keys are removed when a writer opens the database. No record changes, and the freed pages are reused by later writes. On a December 13 copy with 1,286,479 observations this freed 225 MB in under a second. The copies made by `storage:v4-copy` and `storage:v3-copy` contain them again, because older versions query through them.
+
 Repacking makes SQLite pages reusable for subsequent writes. The on-disk file can stay the same size. Read `reusablePageBytes` and `databaseBytes` together in [storage health](https://gaugecraft-production.up.railway.app/health/storage). The explicit migration command below creates a physically smaller, verified copy on storage with space for a second database and SQLite’s temporary vacuum files.
 
 Raw evidence is retained in the database in this release. Daily external backups additionally publish a compressed JSONL evidence archive for the preceding 24 hours, with source blocks, timestamps and hashes. That convenience archive is not a complete independent history if a backup day was missed; full database backups retain the complete raw history. There is **no automatic history deletion or cold-storage eviction**. Implement and test retrieval from archives before ever introducing such a policy.
@@ -29,6 +31,14 @@ Keep the `.gz.json` checksum manifest with its `.gz`. Backups use the SQLite onl
 To switch to a physically compacted copy, stop the writer before the final copy, verify its report, then set `GAUGECRAFT_DB` to the verified destination. Keep the original for recovery.
 
 **Rollback after upgrade** — An older binary cannot open v5. Keep the current tools, stop the writer and run `pnpm storage:v4-copy SOURCE NEW_DESTINATION` on separate storage with room for an expanded copy and vacuum work. Use `storage:v3-copy` for a v3 reader. These commands preserve observations written since the upgrade and compare logical fingerprints before installation. Only point an older application at the converted copy. Recover a differential backup with the v5 restore tool before converting it.
+
+**Rollback across the index removal** — A v5 version from before this change opens the database but needs `forecast_pool` to find each pool's latest forecast in reasonable time. Stop the writer and run this on the database first; it takes free space again:
+
+```sql
+CREATE INDEX IF NOT EXISTS snapshot_history ON snapshots(mode,pool_id,at);
+CREATE INDEX IF NOT EXISTS forecast_pool ON forecasts(mode,pool_id,made_at);
+CREATE INDEX IF NOT EXISTS forecast_due ON forecasts(mode,due_at,made_at);
+```
 
 For an explicit bounded pass on older history, `pnpm storage:repack SOURCE 1024` uses the same saved progress as the service. The GitHub static-mode migration path preserves a pre-upgrade release asset outside rolling retention.
 

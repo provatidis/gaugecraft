@@ -14,7 +14,7 @@ import {
 } from "../server/storage-codec.js";
 import { fingerprint, migrateDatabase } from "../server/storage-maintenance.js";
 import { repackRecords } from "../server/storage-repack.js";
-import { version } from "../server/storage-schema.js";
+import { restoreRedundantIndexes, version } from "../server/storage-schema.js";
 import { Store } from "../server/store.js";
 
 // Recreate a v4 DB mid-repack with both pre-v4 gzip and original zlib bodies.
@@ -53,6 +53,7 @@ function v4Fixture(path: string) {
       }
       db.prepare("INSERT INTO storage_repack VALUES(?,5,10)").run(table);
     }
+    restoreRedundantIndexes(db);
     db.exec(
       "DELETE FROM storage_dictionaries WHERE kind LIKE '%:%'; PRAGMA user_version=4",
     );
@@ -60,6 +61,46 @@ function v4Fixture(path: string) {
     store.close();
   }
 }
+
+const indexes = (db: DatabaseSync) =>
+  db
+    .prepare(
+      "SELECT name FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL ORDER BY name",
+    )
+    .all()
+    .map((row) => String(row.name));
+const current = ["forecast_dates", "snapshot_export"];
+const redundant = ["forecast_due", "forecast_pool", "snapshot_history"];
+
+test("opening for writing removes redundant indexes for reuse, and reading leaves them alone", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gaugecraft-indexes-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "source.sqlite");
+  let store = new Store(path);
+  assert.deepEqual(indexes(store.db), current);
+  store.ingest(
+    Array.from({ length: 300 }, (_, i) =>
+      demoSnapshot(1792656000 + i * 1800, i % 5),
+    ),
+  );
+  restoreRedundantIndexes(store.db);
+  const pages = (name: string) =>
+    Number(store.db.prepare(`PRAGMA ${name}`).get()![name]);
+  const before = { total: pages("page_count"), free: pages("freelist_count") };
+  store.close();
+  const expected = fingerprint(path);
+
+  store = new Store(path, { readOnly: true });
+  assert.deepEqual(indexes(store.db), [...current, ...redundant].sort());
+  store.close();
+
+  store = new Store(path);
+  assert.deepEqual(indexes(store.db), current);
+  assert.equal(pages("page_count"), before.total);
+  assert.ok(pages("freelist_count") >= before.free + 10);
+  store.close();
+  assert.deepEqual(fingerprint(path), expected);
+});
 
 test("v4 upgrades resume across mixed formats, preserve exact fingerprints and support offline v4 rollback", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gaugecraft-upgrade-"));
@@ -74,6 +115,7 @@ test("v4 upgrades resume across mixed formats, preserve exact fingerprints and s
 
   let store = new Store(path);
   assert.equal(version(store.db), 5);
+  assert.deepEqual(indexes(store.db), current);
   assert.equal(
     store.db.prepare("SELECT sum(last_rowid) n FROM storage_repack").get()!.n,
     0,
@@ -101,6 +143,7 @@ test("v4 upgrades resume across mixed formats, preserve exact fingerprints and s
   const old = new DatabaseSync(rollback, { readOnly: true });
   try {
     assert.equal(version(old), 4);
+    assert.deepEqual(indexes(old), [...current, ...redundant].sort());
     for (const table of recordTables) {
       const dictionary = old
         .prepare("SELECT body FROM storage_dictionaries WHERE kind=?")
@@ -212,10 +255,7 @@ test("latest records and time windows match a full search and need no index beyo
           );
         }
     };
-    store.db.exec(`
-      CREATE INDEX IF NOT EXISTS snapshot_history ON snapshots(mode,pool_id,at);
-      CREATE INDEX IF NOT EXISTS forecast_pool ON forecasts(mode,pool_id,made_at);
-      CREATE INDEX IF NOT EXISTS forecast_due ON forecasts(mode,due_at,made_at);`);
+    restoreRedundantIndexes(store.db);
     check();
     store.db.exec(
       "DROP INDEX snapshot_history; DROP INDEX forecast_pool; DROP INDEX forecast_due",
