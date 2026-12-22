@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
-import { scheduleBackups } from "../server/backup-scheduler.js";
+import { runWorker, scheduleBackups } from "../server/backup-scheduler.js";
+import { limitIdle } from "../server/object-backup.js";
 
 const ago = (hours: number) =>
   new Date(Date.now() - hours * 3600000).toISOString();
@@ -124,4 +134,68 @@ test("a failed receipt write cannot turn the health check green", async (t) => {
   assert.equal(scheduler.status.key, prior.key);
   assert.equal(scheduler.status.lastSuccess, prior.lastSuccess);
   assert.deepEqual(await load(), prior);
+});
+
+test("a backup worker that never finishes is stopped, reported as failed and leaves no copies", async (t) => {
+  const { path } = await fixture(t);
+  const scratch = await mkdtemp(join(tmpdir(), "gaugecraft-worker-test-"));
+  const previous = process.env.BACKUP_TEMP_DIR;
+  process.env.BACKUP_TEMP_DIR = scratch;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.BACKUP_TEMP_DIR;
+    else process.env.BACKUP_TEMP_DIR = previous;
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const script = join(scratch, "stuck.mjs");
+  await writeFile(
+    script,
+    `import { writeFileSync } from "node:fs";
+     writeFileSync(process.env.BACKUP_TEMP_DIR + "/copy.sqlite", "x");
+     setInterval(() => {}, 1000);`,
+  );
+  const scheduler = await scheduleBackups(path, (db, key) =>
+    runWorker(db, key, pathToFileURL(script), 500),
+  );
+  await scheduler.stop();
+  assert.equal(scheduler.status.running, false);
+  assert.match(scheduler.status.error!, /failed/);
+  assert.deepEqual(await readdir(scratch), ["stuck.mjs"]);
+});
+
+test("a backup worker that finishes reports its result and keeps no timer", async (t) => {
+  const { path } = await fixture(t);
+  const script = path + ".done.mjs";
+  await writeFile(
+    script,
+    `import { parentPort, workerData } from "node:worker_threads";
+     parentPort.postMessage({ key: workerData.previousKey + "/next" });`,
+  );
+  const result = await runWorker(path, "backups/a", pathToFileURL(script));
+  assert.equal(result.key, "backups/a/next");
+});
+
+test("a download that stops sending fails, while slow readers and steady downloads finish", async () => {
+  const read = async (body: Readable, pauseMs = 0) => {
+    let text = "";
+    for await (const chunk of limitIdle(body, 80)) {
+      text += chunk;
+      if (pauseMs) await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    }
+    return text;
+  };
+  const stalled = new Readable({ read() {} });
+  stalled.push("part");
+  await assert.rejects(read(stalled), /stalled/);
+  assert.ok(stalled.destroyed);
+  const steady = Readable.from(
+    (async function* () {
+      for (const part of ["a", "b", "c", "d", "e"]) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        yield Buffer.from(part);
+      }
+    })(),
+  );
+  assert.equal(await read(steady), "abcde");
+  const waiting = Readable.from([Buffer.from("x"), Buffer.from("y")]);
+  assert.equal(await read(waiting, 120), "xy");
 });

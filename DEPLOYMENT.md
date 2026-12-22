@@ -130,7 +130,7 @@ pnpm backup:r2 restore backups/<verified-generation> data/r2-restore-test.sqlite
 node --import tsx server/storage-cli.ts verify data/r2-restore-test.sqlite
 ```
 
-With `BACKUP_ENABLED=1`, a worker runs 24 hours after the last verified completion, retrying failures after an hour. It saves the verified generation key beside SQLite and logs byte counts, duration and sampled process memory. Health reports failures and backups overdue after 36 hours. A total volume loss can cost a day of collection or more during an outage.
+With `BACKUP_ENABLED=1`, a worker runs 24 hours after the last verified completion, retrying failures after an hour. A download that sends nothing for two minutes fails, and a worker still running after two hours is stopped, its temporary copies removed and the attempt reported as failed. It saves the verified generation key beside SQLite and logs byte counts, duration and sampled process memory. Health reports failures and backups overdue after 36 hours. A total volume loss can cost a day of collection or more during an outage.
 
 - The first scheduled run and at least one per seven days publish an independent full under `backup-bases/` (manifest version 1). Manual saves, GitHub backups and older full copies under `backups/` remain supported.
 - Other runs publish a differential under `backups/` (manifest version 2). Its manifest identifies exactly one weekly full and the checksums needed to restore with that day's `database.delta.gz`. No intervening day is required. Each compressed record contains a zero-based little-endian 32-bit index and 4,096 bytes. Missing, invalid or expired bases, unsuitable files and patches at least 80% of the compressed base size trigger a fresh full.

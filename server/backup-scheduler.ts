@@ -1,4 +1,6 @@
-import { readFile, writeFile, rename } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { databasePath } from "./store.js";
 
@@ -18,18 +20,48 @@ interface VerifiedBackup {
   evidenceBytes: number;
 }
 
-function runWorker(path: string, previousKey: string | null) {
+// A full backup takes minutes. One still running after this has stopped making
+// progress, and would block every later backup until the service restarted.
+const WORKER_LIMIT = 2 * 3600000;
+
+export async function runWorker(
+  path: string,
+  previousKey: string | null,
+  script = new URL("./backup-worker.mjs", import.meta.url),
+  limitMs = WORKER_LIMIT,
+) {
+  // Owned here because a stopped worker cannot remove its own database copies.
+  const scratch = await mkdtemp(
+    join(process.env.BACKUP_TEMP_DIR || tmpdir(), "gaugecraft-worker-"),
+  );
+  try {
+    return await workerResult(path, previousKey, script, limitMs, scratch);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+function workerResult(
+  path: string,
+  previousKey: string | null,
+  script: URL,
+  limitMs: number,
+  scratch: string,
+) {
   return new Promise<VerifiedBackup>((resolve, reject) => {
-    const worker = new Worker(new URL("./backup-worker.mjs", import.meta.url), {
+    const worker = new Worker(script, {
       execArgv: [],
+      env: { ...process.env, BACKUP_TEMP_DIR: scratch },
       workerData: { path, previousKey },
     });
+    const limit = setTimeout(() => void worker.terminate(), limitMs);
     let result: VerifiedBackup | undefined;
     worker.once("message", (value: VerifiedBackup) => {
       result = value;
     });
     worker.once("error", reject);
     worker.once("exit", (code) => {
+      clearTimeout(limit);
       if (code === 0 && result?.key) resolve(result);
       else reject(new Error("Backup worker did not finish"));
     });

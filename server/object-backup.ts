@@ -26,6 +26,33 @@ export interface ObjectStorage {
   put(key: string, file: string): Promise<void>;
   read(key: string): Promise<AsyncIterable<Uint8Array>>;
 }
+/**
+ * Fails a download that stops sending. The client's own socket limit no longer
+ * applies once response headers have arrived, so a silent connection would hold a
+ * backup open indefinitely. Time spent by the reader between chunks does not count.
+ */
+export async function* limitIdle(
+  body: Readable,
+  idleMs = 120000,
+): AsyncGenerator<Uint8Array> {
+  let timer: NodeJS.Timeout | undefined;
+  const wait = () => {
+    timer = setTimeout(
+      () => body.destroy(new Error("Object storage download stalled")),
+      idleMs,
+    );
+  };
+  try {
+    wait();
+    for await (const chunk of body) {
+      clearTimeout(timer);
+      yield chunk;
+      wait();
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
 export function r2Storage(): ObjectStorage {
   const { R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY } =
     process.env;
@@ -77,7 +104,7 @@ export function r2Storage(): ObjectStorage {
         new GetObjectCommand({ Bucket: R2_BUCKET, Key: key }),
       );
       if (!result.Body) throw new Error("Object storage returned no body");
-      return result.Body as AsyncIterable<Uint8Array>;
+      return limitIdle(result.Body as Readable);
     },
   };
 }
