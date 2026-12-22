@@ -1,5 +1,9 @@
 import type { MarketRow } from "../shared/types.js";
-import { allocationEarnings, returningCompetition } from "./earnings.js";
+import {
+  allocationEarnings,
+  projectedCompetition,
+  returningCompetition,
+} from "./earnings.js";
 import {
   annualized,
   finite,
@@ -35,11 +39,10 @@ export function simulateAllocation(
   if (comparison.earnings === null)
     return { earnings: null, apr: null, share: null, error: comparison.reason };
   const { snapshot, forecast } = row;
-  const growth =
-    basis === "current" || snapshot.allocation === 0
-      ? 1
-      : Math.max(1, forecast.projectedAllocation! / snapshot.allocation!);
-  const other = (snapshot.allocation! - input.existingPower) * growth;
+  const other =
+    basis === "current"
+      ? snapshot.allocation! - input.existingPower
+      : projectedCompetition(row, input.existingPower);
   const stressed = basis === "stress" || basis === "returning";
   const scenarioOther =
     basis === "returning"

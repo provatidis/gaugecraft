@@ -37,6 +37,33 @@ export function returningCompetition(
   return Math.max(projectedOther * 1.5, medianAllocation - existingPower);
 }
 
+/**
+ * Other allocators' power after the forecast's proportional growth. No projected
+ * outflow benefit is assumed.
+ *
+ * The forecast extends the pool's six-hour rise over 48 hours. A vote the user
+ * placed in those six hours is part of that rise but is not competition. When the
+ * rise is large enough to contain the user's existing power, only the remainder is
+ * extended, with the forecast's own multiplier and cap. The tenth allows for other
+ * stakes that shrank meanwhile. Frozen forecasts and entries without existing power
+ * are unaffected.
+ */
+export function projectedCompetition(row: MarketRow, existingPower: number) {
+  const { snapshot, forecast, allocationChange } = row;
+  const current = snapshot.allocation!;
+  let growth =
+    current > 0 ? Math.max(1, forecast.projectedAllocation! / current) : 1;
+  if (growth > 1 && existingPower > 0 && allocationChange) {
+    const before = current / (1 + allocationChange / 100);
+    const rise = current - before;
+    if (rise >= existingPower * 0.9) {
+      const others = Math.max(0, rise - existingPower) / before;
+      growth = Math.min(growth, 1 + Math.min(1, others * 8));
+    }
+  }
+  return (current - existingPower) * growth;
+}
+
 // An immediate, constant-power comparison at the forecast cutoff. Forecast records
 // remain immutable; personal inputs are used only by the client and are never saved there.
 export function allocationEarnings(
@@ -88,12 +115,8 @@ export function allocationEarnings(
       "unavailable",
       "Allocation, eligible fees or priced incentives are unavailable",
     );
-  const current = s.allocation!;
-  // Apply the forecast's proportional growth to other allocators, then add the
-  // user's intended total exactly once. No projected outflow benefit is assumed.
-  const growth =
-    current > 0 ? Math.max(1, f.projectedAllocation! / current) : 1;
-  const other = (current - existingPower) * growth;
+  // The user's intended total is added to other allocators' power exactly once.
+  const other = projectedCompetition(row, existingPower);
   const returningOther = returningCompetition(
     other,
     f.basis === "history" ? f.medianAllocation48h : null,

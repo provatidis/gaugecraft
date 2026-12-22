@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import {
   allocationEarnings,
   compareEarnings,
+  projectedCompetition,
 } from "../src/analysis/earnings.js";
+import { simulateAllocation } from "../src/analysis/scenarios.js";
 import { forecast } from "../src/analysis/forecast.js";
+import { percentChange } from "../src/analysis/math.js";
 import { demoSnapshot } from "../server/demo.js";
 import type { MarketRow } from "../src/shared/types.js";
 const t = 1792656000;
@@ -117,4 +120,81 @@ test("the latest observation needs priced fees even with a complete priced histo
   r.forecast.basis = "history"; // Earlier releases could freeze the recent median for this case.
   assert.equal(allocationEarnings(r, 1000).earnings, null);
   assert.equal(forecast(r.snapshot, history).projectedRevenue, null);
+});
+
+// Full history in which only the pool's total voting power changes over time.
+function voted(power: (hoursAgo: number) => number, fees = 5000): MarketRow {
+  const history = Array.from({ length: 97 }, (_, i) => {
+    const at = t - (96 - i) * 1800;
+    return {
+      ...demoSnapshot(t),
+      observedAt: at,
+      retrievedAt: at,
+      windowStart: at - 48 * 3600,
+      windowEnd: at,
+      programs: [],
+      eligibleFees48hUsd: fees,
+      allocation: power((t - at) / 3600),
+    };
+  });
+  const snapshot = history.at(-1)!;
+  return {
+    snapshot,
+    forecast: forecast(snapshot, history),
+    aprChange: null,
+    allocationChange: percentChange(snapshot.allocation, power(6)),
+  };
+}
+test("a vote placed in the last six hours is not projected as growth by competitors", () => {
+  const before = voted(() => 1e6);
+  const recent = voted((h) => (h <= 3 ? 1.1e6 : 1e6));
+  const settled = voted((h) => (h <= 10 ? 1.1e6 : 1e6));
+  assert.equal(recent.forecast.basis, "history");
+  assert.ok(recent.forecast.projectedAllocation! > 1.9e6);
+  const expected = allocationEarnings(before, 1e5, 0, t);
+  for (const row of [recent, settled]) {
+    const e = allocationEarnings(row, 1e5, 1e5, t);
+    assert.ok(Math.abs(e.earnings! - expected.earnings!) < 1e-6);
+    assert.ok(Math.abs(e.stress! - expected.stress!) < 1e-6);
+    const input = {
+      power: 1e5,
+      existingPower: 1e5,
+      stakeValueUsd: null,
+      remainingDays: null,
+      activationDelayHours: 0,
+    };
+    assert.equal(
+      simulateAllocation(row, input, "forecast", undefined, t).earnings,
+      e.earnings,
+    );
+  }
+});
+test("growth by other allocators still counts beside the user's own recent vote", () => {
+  // Others rise 5% to 1,050,000 while the user adds 100,000.
+  const both = voted((h) => (h <= 3 ? 1.15e6 : 1e6));
+  const othersOnly = voted((h) => (h <= 3 ? 1.05e6 : 1e6));
+  const close = (a: number, b: number) =>
+    assert.ok(Math.abs(a / b - 1) < 1e-9, `${a} ${b}`);
+  close(
+    projectedCompetition(both, 1e5),
+    othersOnly.forecast.projectedAllocation!,
+  );
+  // A rise beyond the cap stays at the forecast's +100%.
+  const rush = voted((h) => (h <= 3 ? 2.1e6 : 1e6));
+  close(projectedCompetition(rush, 1e5), 4e6);
+});
+test("a rise too small to contain the existing power, or no existing power, keeps the frozen growth", () => {
+  const r = voted((h) => (h <= 3 ? 1.05e6 : 1e6));
+  const growth = r.forecast.projectedAllocation! / r.snapshot.allocation!;
+  assert.ok(growth > 1);
+  assert.equal(
+    projectedCompetition(r, 1e5),
+    (r.snapshot.allocation! - 1e5) * growth,
+  );
+  assert.equal(projectedCompetition(r, 0), r.snapshot.allocation! * growth);
+  // The registered trial ranks rows without a change figure or existing power.
+  assert.deepEqual(
+    allocationEarnings({ ...r, allocationChange: null }, 1000, 0, t),
+    allocationEarnings(r, 1000, 0, t),
+  );
 });
