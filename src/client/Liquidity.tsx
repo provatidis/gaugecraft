@@ -13,6 +13,7 @@ import {
   type PilotView,
   type Choice,
 } from "../analysis/liquidity.js";
+import { AmountInput } from "./AmountInput.js";
 import { get, hosted } from "./data.js";
 import "./liquidity.css";
 const fmt = new Intl.NumberFormat("en-US", {
@@ -91,14 +92,7 @@ export default function Liquidity({ refresh }: { refresh: number }) {
         </label>
         <label>
           Deposit size in USD
-          <input
-            inputMode="decimal"
-            type="number"
-            min="0.01"
-            step="any"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-          />
+          <AmountInput value={amount} onChange={setAmount} />
         </label>
         <label>
           How often can you check it?

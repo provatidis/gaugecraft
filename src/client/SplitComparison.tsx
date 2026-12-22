@@ -3,6 +3,7 @@ import type { MarketRow, Maybe } from "../shared/types.js";
 import type { SimulationInput } from "../analysis/math.js";
 import { SCENARIO_LABELS, type ScenarioBasis } from "../analysis/scenarios.js";
 import { simulateSplit } from "../analysis/split.js";
+import { AmountInput } from "./AmountInput.js";
 import { PoolPicker } from "./PoolPicker.js";
 import { earningsMoney } from "./format.js";
 import "./split.css";
@@ -143,15 +144,12 @@ export function SplitComparison({
                     {!reference && (
                       <label className="field">
                         <span>Already allocated to the second pool</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
+                        <AmountInput
                           value={existing}
-                          onChange={(event) =>
+                          onChange={(value) =>
                             allocationSettings.setExisting({
                               ...allocationSettings.existing,
-                              [key]: event.target.value,
+                              [key]: value,
                             })
                           }
                         />

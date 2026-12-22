@@ -1,3 +1,5 @@
+import { AmountInput } from "./AmountInput.js";
+
 export function AllocationSize({
   value,
   onChange,
@@ -16,15 +18,12 @@ export function AllocationSize({
     <div className="allocation-size">
       <label>
         <span>Intended allocation power</span>
-        <input
-          type="number"
-          min="0"
-          step="any"
+        <AmountInput
           placeholder="1,000 reference"
           value={value}
           aria-invalid={invalid}
           aria-describedby="allocation-size-help"
-          onChange={(e) => onChange(e.target.value)}
+          onChange={onChange}
         />
       </label>
       {children}

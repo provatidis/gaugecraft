@@ -34,6 +34,7 @@ import { PERSISTENCE_REQUIREMENTS } from "../analysis/coverage.js";
 import { splitCompatibilityError } from "../analysis/split.js";
 import { shortlist } from "../analysis/shortlist.js";
 import { AllocationSize } from "./AllocationSize.js";
+import { AmountInput } from "./AmountInput.js";
 import { SplitComparison } from "./SplitComparison.js";
 import { PoolPicker } from "./PoolPicker.js";
 import { PoolCoverage } from "./Coverage.js";
@@ -2463,11 +2464,7 @@ function Simulator({
           ].map(([key, label, help]) => (
             <label className="field" key={key}>
               <span>{label}</span>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                max={key === "activationDelayHours" ? 48 : undefined}
+              <AmountInput
                 placeholder={key === "power" ? "1,000 reference" : undefined}
                 disabled={
                   key === "existingPower" &&
@@ -2482,15 +2479,14 @@ function Simulator({
                         ] ?? "0")
                       : fields[key]
                 }
-                onChange={(e) => {
-                  if (key === "power")
-                    allocationSettings.setPower(e.target.value);
+                onChange={(value) => {
+                  if (key === "power") allocationSettings.setPower(value);
                   else if (key === "existingPower")
                     allocationSettings.setExisting({
                       ...allocationSettings.existing,
-                      [positionKey(row.snapshot)]: e.target.value,
+                      [positionKey(row.snapshot)]: value,
                     });
-                  else setFields({ ...fields, [key]: e.target.value });
+                  else setFields({ ...fields, [key]: value });
                 }}
               />
               <small>{help}</small>

@@ -2312,6 +2312,7 @@ footer a {
 .allocation-size label {
   display: flex;
   flex-direction: column;
+  align-self: flex-start;
   gap: 7px;
   color: var(--foreground);
   font-size: 12px;
@@ -2329,6 +2330,11 @@ footer a {
 }
 .allocation-size input[aria-invalid="true"] {
   border-color: var(--negative);
+}
+.amount-in-use {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
 }
 .allocation-size > div {
   flex: 1;
